@@ -95,6 +95,12 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	private int[] strongDecisionLevels;
 	private Antecedent[] impliedBy;
 	private boolean[] callbackUponChange;
+	/**
+	 * Per atom: its decision-level-0 assignment rests, directly or through a chain of level-0 propagations, on a
+	 * transient nogood (or on closing). Such a truth value holds for the current shot only, so a learned nogood
+	 * that drops the atom's literal as "true at level 0 anyway" must itself be transient.
+	 */
+	private boolean[] taintedAtLevelZero;
 	private ArrayList<OutOfOrderLiteral> outOfOrderLiterals = new ArrayList<>();
 	private int highestDecisionLevelContainingOutOfOrderLiterals;
 	private int[] trail = new int[0];
@@ -115,6 +121,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		this.strongDecisionLevels = new int[0];
 		this.impliedBy = new Antecedent[0];
 		this.callbackUponChange = new boolean[0];
+		this.taintedAtLevelZero = new boolean[0];
 		this.trailIndicesOfDecisionLevels.add(0);
 		nextPositionInTrail = 0;
 		newAssignmentsIterator = 0;
@@ -131,6 +138,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		Arrays.fill(strongDecisionLevels, -1);
 		Arrays.fill(impliedBy, null);
 		Arrays.fill(callbackUponChange, false);
+		Arrays.fill(taintedAtLevelZero, false);
 		outOfOrderLiterals = new ArrayList<>();
 		highestDecisionLevelContainingOutOfOrderLiterals = 0;
 		Arrays.fill(trail, 0);
@@ -416,6 +424,41 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		return conflictCause;
 	}
 
+	/**
+	 * @return whether the given antecedent makes a level-0 assignment of {@code atom} shot-local: it is a transient
+	 *         nogood, the closing step, or one of its other literals is itself tainted at level 0.
+	 */
+	private boolean restsOnTransient(int atom, ThriceTruth value, Antecedent antecedent) {
+		if (antecedent == null) {
+			return false;
+		}
+		if (antecedent == CLOSING_INDICATOR_ANTECEDENT) {
+			return true;
+		}
+		Antecedent full = antecedent;
+		if (antecedent instanceof ShallowAntecedent) {
+			full = ((ShallowAntecedent) antecedent).instantiateAntecedent(atomToLiteral(atom, !value.toBoolean()));
+		}
+		if (full.fromTransient()) {
+			return true;
+		}
+		for (int literal : full.getReasonLiterals()) {
+			int reasonAtom = atomOf(literal);
+			if (reasonAtom != atom && taintedAtLevelZero[reasonAtom]) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * @return whether the atom's decision-level-0 truth value depends, transitively, on a transient nogood. Only
+	 *         meaningful for atoms whose weak decision level is 0.
+	 */
+	public boolean isTaintedAtLevelZero(int atom) {
+		return taintedAtLevelZero[atom];
+	}
+
 	private boolean assignmentsConsistent(ThriceTruth oldTruth, ThriceTruth value) {
 		return oldTruth == null || oldTruth.toBoolean() == value.toBoolean();
 	}
@@ -446,6 +489,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			trail[trailSize++] = atomToLiteral(atom, value.toBoolean());
 			values[atom] = (getDecisionLevel() << 2) | translateTruth(value);
 			this.impliedBy[atom] = impliedBy;
+			taintedAtLevelZero[atom] = getDecisionLevel() == 0 && restsOnTransient(atom, value, impliedBy);
 			// Adjust MBT counter.
 			if (value == MBT) {
 				mbtCount++;
@@ -485,6 +529,9 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			values[atom] = (getWeakDecisionLevel(atom) << 2) | translateTruth(TRUE);
 			// Record strong decision level.
 			strongDecisionLevels[atom] = getDecisionLevel();
+			if (getDecisionLevel() == 0 && restsOnTransient(atom, value, impliedBy)) {
+				taintedAtLevelZero[atom] = true;
+			}
 			// Adjust MBT counter.
 			mbtCount--;
 			informCallback(atom);
@@ -645,6 +692,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		Arrays.fill(strongDecisionLevels, oldLength, strongDecisionLevels.length, -1);
 		impliedBy = Arrays.copyOf(impliedBy, newCapacity);
 		callbackUponChange = Arrays.copyOf(callbackUponChange, newCapacity);
+		taintedAtLevelZero = Arrays.copyOf(taintedAtLevelZero, newCapacity);
 		trail = Arrays.copyOf(trail, newCapacity * 2);	// Trail has at most 2 assignments (MBT+TRUE) for each atom.
 	}
 

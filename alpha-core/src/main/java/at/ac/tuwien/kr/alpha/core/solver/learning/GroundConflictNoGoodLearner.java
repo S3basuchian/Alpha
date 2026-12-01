@@ -320,9 +320,11 @@ public class GroundConflictNoGoodLearner {
 		for (Integer resolutionLiteral : resolutionLiterals) {
 			Antecedent antecedent = assignment.getImpliedBy(atomOf(resolutionLiteral));
 			if (assignment.getWeakDecisionLevel(atomOf(resolutionLiteral)) == 0) {
-				// Skip literals from decision level 0. Dropping such a literal resolves it away through the
-				// nogood that forced it at the root; if that is enumeration-scoped, the resolvent is tainted.
-				if (antecedent != null && antecedent.fromTransient()) {
+				// Skip literals from decision level 0. Dropping such a literal resolves it away through the whole
+				// chain of level-0 propagations that forced it at the root; if any nogood in that chain is
+				// transient (e.g. a completion nogood behind a structural one), the resolvent is tainted.
+				if (antecedent != null && antecedent.fromTransient()
+						|| assignment instanceof TrailAssignment && ((TrailAssignment) assignment).isTaintedAtLevelZero(atomOf(resolutionLiteral))) {
 					transientDerived = true;
 				}
 				continue;

@@ -385,6 +385,14 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			}
 			choiceManager.backjump(backjumpLevel);
 			if (store.propagate() != null) {
+				if (assignment.getDecisionLevel() == 0) {
+					// Backjumping to level 0 replayed out-of-order level-0 literals (assigned while the search was
+					// deeper, e.g. from lazily grounded rule instances) and they conflict among themselves: the
+					// program is unsatisfiable resp. the search space is exhausted. Same terminal state as a
+					// level-0 conflict found by conflict analysis, so the session must rebuild before the next shot.
+					endedInDecisionLevelZeroConflict = true;
+					return false;
+				}
 				throw  oops("Violated NoGood after backtracking.");
 			}
 		}
