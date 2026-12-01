@@ -224,6 +224,22 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		resetInPlace(survivingUnits, false);
 	}
 
+	/** DIAGNOSIS: learned nogoods as signed atom strings ("T atom" / "F atom"; internal atoms prefixed with '*'). */
+	public java.util.List<String[]> diagnoseLearnedNoGoods() {
+		java.util.List<String[]> out = new java.util.ArrayList<>();
+		for (int[] lits : store.inspectLearnedLiterals()) {
+			String[] s = new String[lits.length];
+			for (int i = 0; i < lits.length; i++) {
+				int atom = at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.atomOf(lits[i]);
+				at.ac.tuwien.kr.alpha.api.programs.atoms.Atom a = atomStore.get(atom);
+				String name = (a.getPredicate().isSolverInternal() ? "*" : "") + a.toString();
+				s[i] = (at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.isPositive(lits[i]) ? "T " : "F ") + name;
+			}
+			out.add(s);
+		}
+		return out;
+	}
+
 	/**
 	 * Resets this solver for a fresh shot after a fact retraction. As {@link #resetForNewShot(Collection)}, but
 	 * additionally {@link NoGoodStore#dropAllLearnedNoGoods() drops all learned nogoods}: under retraction a

@@ -230,6 +230,54 @@ public final class GardenerBenchmark {
 			double sec = (System.nanoTime() - t0) / 1e9;
 			totalSolve += sec;
 			shotTimes[shot] = sec;
+			if (!model.isPresent() && live && Boolean.getBoolean("gardener.diagnose")) {
+				// DIAGNOSIS: solve the identical state fresh; test every carried learned nogood against that model.
+				AlphaSession fresh = newAlpha().newSession();
+				fresh.add(rules(w));
+				fresh.add(wallFacts.toString());
+				fresh.add(history.toString());
+				fresh.add(String.format("step(1..%d).", t + h));
+				Optional<AnswerSet> ref = solveFirst(exec, fresh);
+				System.out.printf("  DIAG: fresh solve of the same state: %s%n", ref.isPresent() ? "SAT" : "UNSAT");
+				if (ref.isPresent()) {
+					java.util.Set<String> trueAtoms = new java.util.HashSet<>();
+					for (at.ac.tuwien.kr.alpha.api.programs.Predicate p : ref.get().getPredicates()) {
+						for (at.ac.tuwien.kr.alpha.api.programs.atoms.Atom a : ref.get().getPredicateInstances(p)) {
+							trueAtoms.add(a.toString());
+						}
+					}
+					List<String[]> learned = ((at.ac.tuwien.kr.alpha.api.impl.AlphaSessionImpl) session).diagnoseLearnedNoGoods();
+					int violated = 0;
+					int withInternal = 0;
+					for (String[] ng : learned) {
+						boolean allSat = true;
+						boolean internal = false;
+						for (String lit : ng) {
+							String name = lit.substring(2);
+							if (name.startsWith("*")) {
+								internal = true;
+								allSat = false;
+								break;
+							}
+							boolean isTrue = trueAtoms.contains(name);
+							if (lit.startsWith("T ") != isTrue) {
+								allSat = false;
+								break;
+							}
+						}
+						if (internal) {
+							withInternal++;
+						} else if (allSat) {
+							violated++;
+							if (violated <= 8) {
+								System.out.printf("  DIAG: learned nogood VIOLATED by the fresh model: %s%n", String.join(", ", ng));
+							}
+						}
+					}
+					System.out.printf("  DIAG: %d learned nogoods carried, %d over visible atoms violated by the fresh model, %d contain internal atoms (not checked)%n",
+							learned.size(), violated, withInternal);
+				}
+			}
 			if (!model.isPresent()) {
 				System.out.printf("shot %3d: UNSAT-OR-TIMEOUT after %.2fs — stopping (survived %d shots)%n", shot, sec, shot);
 				System.out.printf("  state at stuck shot: gard=(%d,%d) frogs=%s time=%d%n", gard[0], gard[1],

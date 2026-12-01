@@ -72,6 +72,11 @@ public interface NoGoodStore {
 	 */
 	void purgeTransientNoGoods();
 
+	/** DIAGNOSIS: literal arrays of all learned nogoods currently in the store. */
+	default java.util.List<int[]> inspectLearnedLiterals() {
+		throw new UnsupportedOperationException("This NoGoodStore does not support inspectLearnedLiterals.");
+	}
+
 	/**
 	 * Drops every learned nogood from the store (used by the in-place fact-retraction path). A learned
 	 * nogood whose derivation depended on a now-retracted fact may be unsound in the reduced program, so

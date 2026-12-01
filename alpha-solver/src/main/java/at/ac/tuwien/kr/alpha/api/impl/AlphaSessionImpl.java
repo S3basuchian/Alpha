@@ -79,6 +79,21 @@ public final class AlphaSessionImpl implements AlphaSession {
 	// runs an in-place retraction (retractInPlace) instead of the monotone reset (resetForNewShot).
 	private boolean retractionThisShot;
 
+	/** DIAGNOSIS: the live solver's learned nogoods as signed atom strings; empty when there is no live solver. */
+	public List<String[]> diagnoseLearnedNoGoods() {
+		if (liveSolver instanceof DefaultSolver) {
+			return ((DefaultSolver) liveSolver).diagnoseLearnedNoGoods();
+		}
+		return new ArrayList<>();
+	}
+
+	/**
+	 * Ablation switch ({@code -Dalpha.session.dropLearnedEveryShot=true}): treat every warm shot like a retraction
+	 * shot, i.e. drop all learned nogoods N_l at the shot boundary and carry only the structural nogoods N_s (plus
+	 * grounder and atom store) across shots. Isolates the contribution of learned-nogood reuse; off by default.
+	 */
+	private static final boolean DROP_LEARNED_EVERY_SHOT = Boolean.getBoolean("alpha.session.dropLearnedEveryShot");
+
 	AlphaSessionImpl(Alpha alpha) {
 		this((AlphaImpl) alpha, null);
 	}
@@ -254,10 +269,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 			if (!newRules.isEmpty()) {
 				grounder.selectiveWakeUpForNewRules(newRules);
 			}
-			if (retractionThisShot) {
+			if (retractionThisShot || DROP_LEARNED_EVERY_SHOT) {
 				// Retraction tears down the previous shot's enumeration nogoods AND drops all learned nogoods
 				// from the store; forget both from the grounder's dedup registry so a later constraint that
 				// grounds to a structurally-identical (now-dropped) nogood is re-emitted, not deduped away.
+				// (Also taken on every shot under the N_s-only ablation switch, see DROP_LEARNED_EVERY_SHOT.)
 				sessionGrounder.forgetSolverInternalRegistrations(true);
 				((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods());
 				retractionThisShot = false;

@@ -199,6 +199,25 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		}
 	}
 
+	@Override
+	public java.util.List<int[]> inspectLearnedLiterals() {
+		java.util.List<int[]> out = new java.util.ArrayList<>();
+		for (WatchedNoGood wng : learnedNoGoodDeletion.inspectLearnedNoGoods()) {
+			int[] lits = new int[wng.size()];
+			for (int i = 0; i < wng.size(); i++) {
+				lits[i] = wng.getLiteral(i);
+			}
+			out.add(lits);
+		}
+		for (NoGood ng : learnedBinaryNoGoods) {
+			out.add(new int[] {ng.getLiteral(0), ng.getLiteral(1)});
+		}
+		for (NoGood ng : learnedUnaryNoGoods) {
+			out.add(new int[] {ng.getLiteral(0)});
+		}
+		return out;
+	}
+
 	/**
 	 * Drop every learned nogood from the store. Used by the in-place retraction path: a learned nogood
 	 * whose derivation depended on a now-retracted fact may be unsound in the reduced program, so all
