@@ -24,9 +24,10 @@ ROTATION="${ROTATION:-mix}"
 MAIN="IncrementalColoringBenchmark"
 
 case "$CONFIG" in
-  alpha-mss|alpha-rebuilt)
+  alpha-mss|alpha-rebuilt|alpha-nsonly)
     label="live"; [[ "$CONFIG" == alpha-rebuilt ]] && label="batch"
-    JVM_EXTRA="-Dcoloring.rotation=$ROTATION" run_java "$MAIN" "$V" "$E" "$SHOTS" "$SEED"
+    abl=""; [[ "$CONFIG" == alpha-nsonly ]] && abl="$NSONLY_FLAG"   # ext: N_s-only ablation (live column)
+    JVM_EXTRA="-Dcoloring.rotation=$ROTATION $abl" run_java "$MAIN" "$V" "$E" "$SHOTS" "$SEED"
     secs="$(grab_seconds "total $label:" "$JAVA_LOG")"
     [[ -n "$secs" ]] && emit "$secs"
     ;;
@@ -51,5 +52,11 @@ case "$CONFIG" in
     [[ -n "$secs" ]] && emit "$secs"
     ;;
 
+  dlv2-rebuilt)
+    # ext: fresh DLV2 process per shot on the identical per-shot program dumps (as clingo-rebuilt).
+    DUMP="$(mktemp -d "$EXT_TMPDIR/dump.XXXXXX")"; XLOG="$(mktemp)"; trap 'rm -rf "$DUMP" "$XLOG"' EXIT
+    JVM_EXTRA="-Dcoloring.rotation=$ROTATION -DclingoDumpDir=$DUMP" run_java "$MAIN" "$V" "$E" "$SHOTS" "$SEED" >/dev/null
+    run_ext "$XLOG" "$PYTHON" "$EXT/dlv2_rebuilt.py" coloring "$DUMP"
+    ;;
   *) echo "unknown config: $CONFIG" >&2; exit 2 ;;
 esac

@@ -1,0 +1,5 @@
+# ext: N_l ablation on a replayed (clingo-recorded) Gardener trajectory — "<W> <H> <F> <SHOTS>"
+# PoC: UNDECIDED locally (h=20: 1.45x / 1.07x / 0.59x over 3 seeds, partly under foreign load;
+# h=12/30 frogs: 0.63x / 0.91x / 1.04x). Jobs at h=20 need up to ~25 min: render with EXT_TIMEOUT=3600.
+200 20 10 20
+200 12 30 20

@@ -125,7 +125,8 @@ SPEC = {
 }
 
 RE_KV = {k: re.compile(rf"^RESULT_{k}=(.*)$", re.M)
-         for k in ("BENCH", "CONFIG", "INSTANCE", "SECONDS")}
+         for k in ("BENCH", "CONFIG", "INSTANCE", "SECONDS", "SURVIVED", "UNFINISHED", "SHOTS_DONE",
+                   "SPURIOUS_UNSAT", "PEAK_RSS_MB", "TRAJ_SHA", "LIVE_UNSAT", "LIVE_TIMEOUTS")}
 
 # A run that finishes emits its own RESULT_SECONDS. A run that produced none was killed -- by
 # runsolver hitting a cap, or by the OS/SLURM OOM-killer. runsolver enforces a wall-clock time limit
@@ -162,9 +163,40 @@ def classify_failure(blob):
     return "Memout"  # anything else that got killed -> treat as running out of memory
 
 
+def _last(key, text):
+    m = RE_KV[key].findall(text)
+    return m[-1].strip() if m else None
+
+
+def run_flags(stdout):
+    """Diagnostic RESULT_ lines a wrapper may print besides the time (ext wrappers; gardener survival)."""
+    flags = {}
+    for k in ("SURVIVED", "SHOTS_DONE", "SPURIOUS_UNSAT", "PEAK_RSS_MB", "TRAJ_SHA", "LIVE_UNSAT", "LIVE_TIMEOUTS"):
+        v = _last(k, stdout)
+        if v is not None:
+            flags[k] = v
+    return flags
+
+
+def is_unfinished(stdout):
+    """The wrapper ran to completion but the solver stopped before the last shot (gardener early UNSAT,
+    an ext driver's partial RESULT_SHOTS_DONE, a per-shot cap inside the driver). Such runs used to be
+    classified as Memout (no runsolver wall-limit signature); they are now their own status."""
+    if _last("UNFINISHED", stdout):
+        return True
+    for k in ("SURVIVED", "SHOTS_DONE"):
+        v = _last(k, stdout)
+        if v and "/" in v:
+            a, b = v.split("/", 1)
+            if a.strip() != b.strip():
+                return True
+    return False
+
+
 def parse_run(run_dir):
     """Return (config, instance, seconds_or_None, status) for one run<k>/ directory. A run with no
-    RESULT_SECONDS was killed by runsolver -> Timeout or Memout (whichever cap it hit first)."""
+    RESULT_SECONDS either stopped early on its own (status Unfinished, see is_unfinished) or was killed by
+    runsolver -> Timeout or Memout (whichever cap it hit first)."""
     stdout = _read(os.path.join(run_dir, "stdout.log"))
     cfg = RE_KV["CONFIG"].search(stdout)
     inst = RE_KV["INSTANCE"].search(stdout)
@@ -173,6 +205,8 @@ def parse_run(run_dir):
     instance = inst.group(1).strip() if inst else None
     if secs:
         return config, instance, float(secs.group(1)), "ok"
+    if is_unfinished(stdout):
+        return config, instance, None, "Unfinished"
     blob = "".join(_read(p) for p in glob(os.path.join(run_dir, "*")) if os.path.isfile(p))
     return config, instance, None, classify_failure(blob)
 
@@ -237,11 +271,9 @@ def cell(by_size, config, size, show_sd=False):
     n = b["n_samples"]
     finished = len(b["vals"])
     if finished == 0:
-        # Every sample failed: report the kind most samples hit (tie -> Timeout). classify_failure
-        # only ever yields Timeout or Memout, so one of these counts is nonzero.
-        n_time = b["status"].count("Timeout")
-        n_mem = b["status"].count("Memout")
-        return "Timeout" if n_time >= n_mem else "Memout"
+        # Every sample failed: report the kind most samples hit (tie -> Timeout, then Memout).
+        counts = {k: b["status"].count(k) for k in ("Timeout", "Memout", "Unfinished")}
+        return max(("Timeout", "Memout", "Unfinished"), key=lambda k: (counts[k], -("Timeout", "Memout", "Unfinished").index(k)))
     mean = statistics.mean(b["vals"])
     val = f"{mean:.2f}"
     if show_sd and finished >= 2:
@@ -343,10 +375,97 @@ def latex_table(bench, by_size, show_sd=False):
     return "\n".join(out)
 
 
+def collect_all(results_dir):
+    """Every run under results_dir/*/**/run*/ (original AND ext benchmarks), keyed by the bench the wrapper
+    ANNOUNCED (so e.g. groundexp-nsonly/ results join groundexp). Returns a list of run dicts."""
+    runs = []
+    for stdout_path in glob(os.path.join(results_dir, "*", "**", "run*", "stdout.log"), recursive=True):
+        run_dir = os.path.dirname(stdout_path)
+        stdout = _read(stdout_path)
+        config, instance, secs, status = parse_run(run_dir)
+        bench = _last("BENCH", stdout)
+        if config is None or instance is None or bench is None:
+            continue
+        runs.append({"bench": bench, "config": config, "instance": instance, "size": size_of(instance),
+                     "secs": secs, "status": status, "flags": run_flags(stdout), "dir": run_dir})
+    return runs
+
+
+def write_summary(results_dir, runs, echo=False):
+    """results_summary.csv: one row per (announced bench, size, config) with the number of samples, how many
+    COMPLETED all shots, mean / sample sd / min / max over the completed ones, the failure breakdown, and
+    diagnostic flags (spurious UNSAT detections, live UNSAT shots, peak RSS, distinct replay trajectories).
+    The mean is over completed samples only — n_completed says how many that is; never read a mean without it."""
+    groups = {}
+    for r in runs:
+        groups.setdefault((r["bench"], r["size"], r["config"]), []).append(r)
+    rows = []
+    for (bench, size, config), rs in sorted(groups.items()):
+        # one value per sample (median over repeated runs of the same instance)
+        per_inst = {}
+        for r in rs:
+            per_inst.setdefault(r["instance"], []).append(r)
+        vals, st = [], {"Timeout": 0, "Memout": 0, "Unfinished": 0}
+        spurious = live_unsat = 0
+        peaks, shas = [], set()
+        for inst, rr in per_inst.items():
+            ok = [r["secs"] for r in rr if r["secs"] is not None]
+            if ok:
+                vals.append(statistics.median(ok))
+            else:
+                st[rr[0]["status"]] = st.get(rr[0]["status"], 0) + 1
+            for r in rr:
+                f = r["flags"]
+                spurious += 1 if f.get("SPURIOUS_UNSAT") else 0
+                live_unsat += 1 if f.get("LIVE_UNSAT", "0") not in ("0", "") else 0
+                if f.get("PEAK_RSS_MB"):
+                    try:
+                        peaks.append(float(f["PEAK_RSS_MB"]))
+                    except ValueError:
+                        pass
+                if f.get("TRAJ_SHA"):
+                    shas.add(f["TRAJ_SHA"])
+        n = len(per_inst)
+        rows.append([bench, size, config, n, len(vals),
+                     f"{statistics.mean(vals):.3f}" if vals else "",
+                     f"{statistics.stdev(vals):.3f}" if len(vals) >= 2 else "",
+                     f"{min(vals):.3f}" if vals else "", f"{max(vals):.3f}" if vals else "",
+                     st["Timeout"], st["Memout"], st["Unfinished"], spurious, live_unsat,
+                     f"{max(peaks):.0f}" if peaks else "", len(shas) if shas else ""])
+    header = ["bench", "size", "config", "n_samples", "n_completed", "mean_s", "sd_s", "min_s", "max_s",
+              "n_timeout", "n_memout", "n_unfinished", "n_spurious_unsat", "n_runs_with_live_unsat",
+              "max_peak_rss_mb", "n_distinct_traj"]
+    path = os.path.join(results_dir, "results_summary.csv")
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(header)
+        w.writerows(rows)
+    print(f"wrote {path}  ({len(rows)} rows)")
+    if echo:
+        print(f"{'bench':<15} {'size':<16} {'config':<20} {'done':>7} {'mean':>10} {'sd':>9}  T/M/U  flags")
+        for r in rows:
+            flags = []
+            if r[12]:
+                flags.append(f"SPURIOUS_UNSAT x{r[12]}")
+            if r[13]:
+                flags.append(f"live-UNSAT runs x{r[13]}")
+            if r[15] not in ("", 1):
+                flags.append(f"{r[15]} distinct trajectories!")
+            print(f"{r[0]:<15} {r[1]:<16} {r[2]:<20} {r[4]:>3}/{r[3]:<3} {r[5]:>10} {r[6]:>9}  "
+                  f"{r[9]}/{r[10]}/{r[11]}  {' '.join(flags)}")
+    for r in rows:
+        if r[4] < r[3]:
+            print(f"  note: {r[0]} {r[1]} {r[2]}: only {r[4]}/{r[3]} samples completed all shots "
+                  f"(timeout {r[9]}, memout {r[10]}, unfinished {r[11]}) — mean is over the completed ones",
+                  file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("benches", nargs="*", default=list(SPEC), help="benchmarks (default: all)")
     ap.add_argument("--results-dir", default=".", help="dir holding the copperbench <name>/ folders")
+    ap.add_argument("--summary", action="store_true",
+                    help="also print results_summary.csv (all benchmarks incl. ext, all configs) to stdout")
     args = ap.parse_args()
     benches = args.benches or list(SPEC)
 
@@ -398,6 +517,7 @@ def main():
                  "standard-deviation subscript. =====\n\n")
         fh.write("\n\n".join(tex_app) + "\n")
 
+    write_summary(outdir, collect_all(outdir), echo=args.summary)
     print(f"wrote {os.path.join(outdir, 'results_long.csv')}  ({len(long_rows)} runs)")
     print(f"wrote {os.path.join(outdir, 'results_wide.csv')}  ({len(wide_rows)} rows)")
     print(f"wrote {os.path.join(outdir, 'tables.tex')}  "

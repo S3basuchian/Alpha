@@ -28,9 +28,10 @@ CO="$EXAMPLES/coloring"
 MAIN="IncrementalColoringBenchmark"
 
 case "$CONFIG" in
-  alpha-mss|alpha-rebuilt)
+  alpha-mss|alpha-rebuilt|alpha-nsonly)
     label="live"; [[ "$CONFIG" == alpha-rebuilt ]] && label="batch"
-    JVM_EXTRA="-Dcoloring.rotation=grow" run_java "$MAIN" "$V" "$E" "$SHOTS" "$SEED"
+    abl=""; [[ "$CONFIG" == alpha-nsonly ]] && abl="$NSONLY_FLAG"   # ext: N_s-only ablation (live column)
+    JVM_EXTRA="-Dcoloring.rotation=grow $abl" run_java "$MAIN" "$V" "$E" "$SHOTS" "$SEED"
     secs="$(grab_seconds "total $label:" "$JAVA_LOG")"
     [[ -n "$secs" ]] && emit "$secs"
     ;;
@@ -55,5 +56,16 @@ case "$CONFIG" in
     [[ -n "$secs" ]] && emit "$secs"
     ;;
 
+  dlv2-rebuilt|idlv2|proasp)
+    # ext: run Alpha once to dump each shot's full program (as for clingo-rebuilt), then replay the
+    # identical states with the external system (idlv2 feeds the per-shot fact deltas as background loads).
+    DUMP="$(mktemp -d "$EXT_TMPDIR/dump.XXXXXX")"; XLOG="$(mktemp)"; trap 'rm -rf "$DUMP" "$XLOG"' EXIT
+    JVM_EXTRA="-Dcoloring.rotation=grow -DclingoDumpDir=$DUMP" run_java "$MAIN" "$V" "$E" "$SHOTS" "$SEED" >/dev/null
+    case "$CONFIG" in
+      dlv2-rebuilt) run_ext "$XLOG" "$PYTHON" "$EXT/dlv2_rebuilt.py" coloring "$DUMP" ;;
+      idlv2)        run_ext "$XLOG" "$PYTHON" "$EXT/idlv2_driver.py" coloring "$DUMP" ;;
+      proasp)       run_ext "$XLOG" $PROASP_RUNNER coloring "$EXT/proasp/coloring" "$DUMP" ;;
+    esac
+    ;;
   *) echo "unknown config: $CONFIG" >&2; exit 2 ;;
 esac

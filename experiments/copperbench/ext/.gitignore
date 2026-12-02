@@ -1,0 +1,6 @@
+# External systems (downloaded/built per machine, never committed) and scratch.
+vendor/
+tmp/
+# Laptop proof-of-concept logs (paper/ijcai-poc-results.md quotes them); not needed on the server.
+poc-logs/
+__pycache__/

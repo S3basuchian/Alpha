@@ -65,3 +65,41 @@ die_unsupported() {
     echo "UNSUPPORTED: $*" >&2
     exit 3
 }
+
+# ---------------------------------------------------------------------------------------------------
+# Extension configs (IJCAI resubmission). None of this is used by the four original configs
+# (alpha-mss | alpha-rebuilt | clingo-rebuilt | clingo-mss); their code paths are unchanged.
+#   alpha-nsonly   AlphaInc with -Dalpha.session.dropLearnedEveryShot=true (N_s only, N_l dropped)
+#   dlv2-rebuilt   fresh DLV2 2.1.2 process per shot          (ext/dlv2_rebuilt.py)
+#   idlv2          one long-lived Incremental-DLV2 process     (ext/idlv2_driver.py)
+#   proasp         ProASP compiled solver, one process/shot    (ext/proasp_bench.py)
+# ---------------------------------------------------------------------------------------------------
+EXT="$REPO_ROOT/experiments/copperbench/ext"
+NSONLY_FLAG="-Dalpha.session.dropLearnedEveryShot=true"
+# External binaries; override per cluster. Defaults: the vendored copies (see paper/ijcai-server-runbook.md).
+export DLV2="${DLV2:-$EXT/vendor/dlv2/dlv-2.1.2-linux-x86_64}"
+export IDLV2_CMD="${IDLV2_CMD:-$EXT/vendor/FullIncr-LPNMR-Results/bin/incremental-dlv2}"
+export PROASP_HOME="${PROASP_HOME:-$EXT/vendor/ProASP}"
+# How to invoke the ProASP driver: natively by default; on a Mac "bash $EXT/proasp-docker.sh" (container).
+PROASP_RUNNER="${PROASP_RUNNER:-$PYTHON $EXT/proasp_bench.py}"
+# Job-local scratch for the ext drivers' temp files (ProASP copies its 160 MB tree here per run).
+export EXT_TMPDIR="${EXT_TMPDIR:-${TMPDIR:-/tmp}}"
+# Per-shot cap inside the ext drivers: just under runsolver's wall cap so runsolver stays the real limit.
+export EXT_SHOT_TIMEOUT="${EXT_SHOT_TIMEOUT:-1790}"
+export EXT_MEM_CAP_MB="${EXT_MEM_CAP_MB:-63000}"
+
+# run_ext <logfile> <cmd...> — run an ext driver, tee its output; then emit RESULT_SECONDS only when
+# every requested shot completed (RESULT_SHOTS_DONE=k/k). A partial run prints RESULT_UNFINISHED=1 so
+# collect.py reports it as "Unfinished" rather than guessing Timeout/Memout.
+run_ext() {
+    local log="$1"; shift
+    "$@" 2>&1 | tee "$log"
+    local done secs
+    done="$(grep -oE '^RESULT_SHOTS_DONE=[0-9]+/[0-9]+' "$log" | tail -1 | cut -d= -f2)"
+    secs="$(grep -oE '^total [a-z0-9 -]+ time: [0-9.]+s' "$log" | tail -1 | grep -oE '[0-9.]+s$' | tr -d s)"
+    if [[ -n "$done" && "${done%/*}" == "${done#*/}" && -n "$secs" ]]; then
+        emit "$secs"
+    elif [[ -n "$done" ]]; then
+        echo "RESULT_UNFINISHED=1"
+    fi
+}

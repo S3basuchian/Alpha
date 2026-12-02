@@ -16,3 +16,12 @@ results_long.csv
 results_wide.csv
 tables.tex
 gardener/
+
+# ext benchmarks (setup-ext.sh / run-ext.sh)
+results_summary.csv
+*-nsonly/
+*-sys/
+groundexp-1as/
+coloring-nl/
+gardener-nl/
+coloring-grow/

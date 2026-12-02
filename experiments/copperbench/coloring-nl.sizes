@@ -1,0 +1,4 @@
+# ext: N_l ablation, coloring add-only near the 5-colouring threshold — "<V> <E> <SHOTS> <perShotCapSec>"
+# PoC (laptop, quiet): V=120 |E|=650 kept faster than N_s-only in 8/8 seeds (median 2.2x, >=1.5x in 6/8).
+120 650 10 30
+120 675 10 30

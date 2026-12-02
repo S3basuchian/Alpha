@@ -44,14 +44,19 @@ emit_from_result() {
 }
 
 case "$CONFIG" in
-  alpha-mss|alpha-rebuilt)
+  alpha-mss|alpha-rebuilt|alpha-nsonly)
     mode="live"; [[ "$CONFIG" == alpha-rebuilt ]] && mode="batch"
+    # ext: alpha-nsonly = N_s-only ablation. GARDENER_DIAGNOSE=1 (default off) makes a live run that stops
+    # early re-solve the stuck state fresh and print "DIAG: fresh solve of the same state: SAT|UNSAT", i.e.
+    # flags the known spurious-UNSAT bug; it only runs after the failing (timed) shot.
+    abl=""; [[ "$CONFIG" == alpha-nsonly ]] && abl="$NSONLY_FLAG"
+    [[ "${GARDENER_DIAGNOSE:-0}" == 1 && "$mode" == live ]] && abl="$abl -Dgardener.diagnose=true"
     # per-shot cap just under the runsolver wall cap so the wall cap is the effective limit.
     # NAIVE (chronological) branching for BOTH Alpha columns: the walk's choice atoms are
     # time-indexed moves, where activity-based heuristics scramble the decision order (measured
     # 10-100x conflict inflation in the live session near frogs); gardener-only — the other
     # benchmarks measurably need VSIDS (groundexp inverts under NAIVE).
-    JVM_EXTRA="-Dgardener.shotCapSec=1700 -Dgardener.heuristic=NAIVE" run_java GardenerBenchmark "$mode" "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC"
+    JVM_EXTRA="-Dgardener.shotCapSec=1700 -Dgardener.heuristic=NAIVE $abl" run_java GardenerBenchmark "$mode" "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC"
     emit_from_result "$JAVA_LOG"
     ;;
 
@@ -62,5 +67,32 @@ case "$CONFIG" in
     emit_from_result "$CLOG"
     ;;
 
+  clingo-mss-step-act)
+    # ext: the fair step-wise clingo multi-shot encoding (one Control; per shot a new part shot(k) with the
+    # window indexed by k, anchors as facts, #external active(k) switches the previous window off). The
+    # one-time base-facts grounding is ADDED to the summed per-shot time (the driver prints it apart).
+    CLOG="$(mktemp)"; trap 'rm -f "$CLOG"' EXIT
+    "$PYTHON" "$EXAMPLES/gardener/gardener_clingo_variants.py" mss-step-act "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC" 2>&1 | tee "$CLOG"
+    surv="$(grep -oE 'survived=[0-9]+/[0-9]+' "$CLOG" | tail -1)"; surv="${surv#survived=}"
+    tot="$(grep -oE 'totalSolve=[0-9.]+' "$CLOG" | tail -1 | cut -d= -f2)"
+    base="$(grep -oE 'base facts grounding: [0-9.]+' "$CLOG" | grep -oE '[0-9.]+$' | head -1)"
+    echo "RESULT_SURVIVED=$surv"
+    if [[ "$surv" == "$SHOTS/$SHOTS" && -n "$tot" ]]; then
+        emit "$("$PYTHON" -c "print(f'{$tot + ${base:-0}:.3f}')")"
+    fi
+    ;;
+  dlv2-rebuilt)
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" "$PYTHON" "$EXT/dlv2_rebuilt.py" gardener "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC"
+    ;;
+  idlv2)
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" "$PYTHON" "$EXT/idlv2_driver.py" gardener "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC"
+    ;;
+  proasp)
+    # ProASP hybrid: move guess + constraints compiled, position/danger closures grounded (ext/proasp/gardener).
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" $PROASP_RUNNER gardener "$EXT/proasp/gardener" "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC"
+    ;;
   *) echo "unknown config: $CONFIG" >&2; exit 2 ;;
 esac

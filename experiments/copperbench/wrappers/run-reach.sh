@@ -30,9 +30,10 @@ MAIN="IncrementalReachBenchmark"
 [[ -f "$EDGES" ]] || { mkdir -p "$RE/instances"; "$PYTHON" "$RE/gen-random-graph.py" --vertices "$V" --edges "$E" --seed "$SEED" > "$EDGES"; }
 
 case "$CONFIG" in
-  alpha-mss|alpha-rebuilt)
+  alpha-mss|alpha-rebuilt|alpha-nsonly)
     mode=live; [[ "$CONFIG" == alpha-rebuilt ]] && mode=batch
-    JVM_EXTRA="-Dreach.oneEdgeShots=true" run_java "$MAIN" "$ENCODING" "$EDGES" "$SHOTS" "$mode"
+    abl=""; [[ "$CONFIG" == alpha-nsonly ]] && abl="$NSONLY_FLAG"   # ext: N_s-only ablation
+    JVM_EXTRA="-Dreach.oneEdgeShots=true $abl" run_java "$MAIN" "$ENCODING" "$EDGES" "$SHOTS" "$mode"
     secs="$(grab_seconds "total alpha time" "$JAVA_LOG")"   # single mode per run: unambiguous
     [[ -n "$secs" ]] && emit "$secs"
     ;;
@@ -72,5 +73,13 @@ case "$CONFIG" in
     [[ -n "$secs" ]] && emit "$secs"
     ;;
 
+  dlv2-rebuilt)
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" "$PYTHON" "$EXT/dlv2_rebuilt.py" reach "$ENCODING" "$EDGES" "$SHOTS"
+    ;;
+  idlv2)
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" "$PYTHON" "$EXT/idlv2_driver.py" reach "$ENCODING" "$EDGES" "$SHOTS"
+    ;;
   *) echo "unknown config: $CONFIG" >&2; exit 2 ;;
 esac

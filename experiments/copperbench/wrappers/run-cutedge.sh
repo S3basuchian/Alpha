@@ -30,8 +30,11 @@ MAIN="IncrementalCutedgeRetractionBenchmark"
 [[ -f "$EDGES" ]] || { mkdir -p "$CE/instances"; "$PYTHON" "$CE/gen_cutedge.py" "$V" "$PCT" "$SEED" >/dev/null; mv "$CE/instances/edges-$V-$PCT.lp" "$EDGES"; }
 
 case "$CONFIG" in
-  alpha-mss|alpha-rebuilt)
+  alpha-mss|alpha-rebuilt|alpha-nsonly)
     label="incremental"; [[ "$CONFIG" == alpha-rebuilt ]] && label="batch"
+    # alpha-nsonly (ext): every cutedge shot retracts an edge, which already drops N_l, so this config is
+    # expected to equal alpha-mss (a control that the switch changes nothing here).
+    [[ "$CONFIG" == alpha-nsonly ]] && JVM_EXTRA="$NSONLY_FLAG"
     run_java "$MAIN" "$ENCODING" "$EDGES" "$SHOTS" "$WARMUPS"
     secs="$(grab_seconds "total alpha time \\($label\\):" "$JAVA_LOG")"   # one JVM prints both modes
     [[ -n "$secs" ]] && emit "$secs"
@@ -51,5 +54,18 @@ case "$CONFIG" in
     [[ -n "$secs" ]] && emit "$secs"
     ;;
 
+  dlv2-rebuilt)
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" "$PYTHON" "$EXT/dlv2_rebuilt.py" cutedge "$ENCODING" "$EDGES" "$SHOTS"
+    ;;
+  idlv2)
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" "$PYTHON" "$EXT/idlv2_driver.py" cutedge "$ENCODING" "$EDGES" "$SHOTS"
+    ;;
+  proasp)
+    # ProASP hybrid: delete/keep compiled, reachability closure grounded (ext/proasp/cutedge-hybrid).
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" $PROASP_RUNNER cutedge "$EXT/proasp/cutedge-hybrid" "$EDGES" "$SHOTS"
+    ;;
   *) echo "unknown config: $CONFIG" >&2; exit 2 ;;
 esac

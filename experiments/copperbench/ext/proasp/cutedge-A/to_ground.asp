@@ -1,0 +1,1 @@
+proaspdummy(X) :- proaspdummyfact(X).

@@ -98,6 +98,10 @@ public final class GardenerBenchmark {
 			return th;
 		});
 		try {
+			if (System.getProperty("gardener.schedule") != null) {
+				runDeepen(mode, w, numFrogs, shots, inst, traj, exec);
+				return;
+			}
 			run(mode, w, h, numFrogs, shots, seed, inst, traj, record ? trajPath : null, exec);
 		} finally {
 			exec.shutdownNow();
@@ -230,6 +234,12 @@ public final class GardenerBenchmark {
 			double sec = (System.nanoTime() - t0) / 1e9;
 			totalSolve += sec;
 			shotTimes[shot] = sec;
+			if (live && Boolean.getBoolean("gardener.countLearned")) {
+				// DIAGNOSIS: how many learned nogoods the session holds after this shot (transient ones are purged
+				// at the next shot boundary, so the count at shot k+1 minus those learned there is what was carried).
+				System.out.printf("  LEARNED after shot %d: %d%n", shot,
+						((at.ac.tuwien.kr.alpha.api.impl.AlphaSessionImpl) session).diagnoseLearnedNoGoods().size());
+			}
 			if (!model.isPresent() && live && Boolean.getBoolean("gardener.diagnose")) {
 				// DIAGNOSIS: solve the identical state fresh; test every carried learned nogood against that model.
 				AlphaSession fresh = newAlpha().newSession();
@@ -360,6 +370,145 @@ public final class GardenerBenchmark {
 	}
 
 	/** Independent checker: BFS frog cones (stay-or-approach, wall-aware) against the planned walk. */
+	/**
+	 * Horizon deepening ({@code -Dgardener.schedule=4,8,12,16,20}): at every game step the plan is computed for an
+	 * increasing horizon, one solve per stage, before the first move is executed. Each game step K gets its own
+	 * window of atoms (relative steps 1..h, all indexed by K), so nothing is superseded or retracted: a stage only
+	 * adds {@code step(K,T)} facts, and a finished window is closed by pinning its final plan with facts. Requires a
+	 * replayed trajectory. mode live = one session for the whole run; batch = a fresh session per stage.
+	 */
+	private static void runDeepen(String mode, int w, int numFrogs, int shots, Instance inst, List<int[]> traj, ExecutorService exec) {
+		if (traj == null) {
+			throw new IllegalArgumentException("gardener.schedule needs a trajectory file to replay");
+		}
+		String[] parts = System.getProperty("gardener.schedule").split(",");
+		int[] schedule = new int[parts.length];
+		for (int i = 0; i < parts.length; i++) {
+			schedule[i] = Integer.parseInt(parts[i].trim());
+		}
+		int[] gard = inst.gard.clone();
+		List<int[]> frogs = new ArrayList<>();
+		for (int i = 0; i < numFrogs; i++) {
+			frogs.add(inst.frogs.get(i).clone());
+		}
+		StringBuilder wallFacts = new StringBuilder();
+		for (int c = 0; c <= w + 1; c++) {
+			for (int r = 0; r <= w + 1; r++) {
+				boolean wall = c == 0 || r == 0 || c == w + 1 || r == w + 1 || inst.walls.contains(key(c, r));
+				wallFacts.append(String.format(wall ? "wall(%d,%d).%n" : "free(%d,%d).%n", c, r));
+			}
+		}
+		boolean live = mode.equals("live");
+		AlphaSession session = null;
+		if (live) {
+			session = newAlpha().newSession();
+			session.add(windowRules());
+			session.add(wallFacts.toString());
+		}
+		double total = 0;
+		double[] stageTotals = new double[schedule.length];
+		for (int shot = 0; shot < shots; shot++) {
+			StringBuilder obs = new StringBuilder(String.format("playerAt(%d,%d,%d,0).%n", shot, gard[0], gard[1]));
+			for (int i = 0; i < numFrogs; i++) {
+				obs.append(String.format("frogAt(%d,%d,%d,%d).%n", shot, i + 1, frogs.get(i)[0], frogs.get(i)[1]));
+			}
+			if (live) {
+				session.add(obs.toString());
+			}
+			StringBuilder line = new StringBuilder(String.format("shot %3d:", shot));
+			Map<Integer, Integer> plan = null;
+			int prev = 0;
+			for (int st = 0; st < schedule.length; st++) {
+				int hz = schedule[st];
+				if (live) {
+					// one fact per step: interval facts are not expanded when added to a session after its first solve
+					StringBuilder steps = new StringBuilder();
+					for (int i = prev + 1; i <= hz; i++) {
+						steps.append(String.format("step(%d,%d).%n", shot, i));
+					}
+					session.add(steps.toString());
+				} else {
+					session = newAlpha().newSession();
+					session.add(windowRules());
+					session.add(wallFacts.toString());
+					session.add(obs.toString());
+					session.add(String.format("step(%d,1..%d).", shot, hz));
+				}
+				prev = hz;
+				long t0 = System.nanoTime();
+				Optional<AnswerSet> model = solveFirst(exec, session);
+				double sec = (System.nanoTime() - t0) / 1e9;
+				total += sec;
+				stageTotals[st] += sec;
+				line.append(String.format(" h%d=%.3fs", hz, sec));
+				if (!model.isPresent()) {
+					System.out.println(line + " UNSAT-OR-TIMEOUT");
+					System.out.printf("RESULT mode=%s schedule=%s survived=%d/%d totalSolve=%.3f%n", mode, System.getProperty("gardener.schedule"), shot, shots, total);
+					System.exit(1);
+				}
+				plan = new HashMap<>();
+				for (Predicate p : model.get().getPredicates()) {
+					if (p.getName().equals("move") && p.getArity() == 3) {
+						for (Atom a : model.get().getPredicateInstances(p)) {
+							if (Integer.parseInt(a.getTerms().get(0).toString()) == shot) {
+								plan.put(Integer.parseInt(a.getTerms().get(1).toString()), Integer.parseInt(a.getTerms().get(2).toString()));
+							}
+						}
+					}
+				}
+				verifyPlan(plan, gard, frogs, inst.walls, 0, hz, w);
+			}
+			if (live) {
+				if (Boolean.getBoolean("gardener.countLearned")) {
+					line.append(String.format(" learnedHeld=%d", ((at.ac.tuwien.kr.alpha.api.impl.AlphaSessionImpl) session).diagnoseLearnedNoGoods().size()));
+				}
+				// Close this window: pin its final plan so later shots only propagate it.
+				StringBuilder pin = new StringBuilder();
+				for (Map.Entry<Integer, Integer> e : plan.entrySet()) {
+					pin.append(String.format("pin(%d,%d,%d).%n", shot, e.getKey(), e.getValue()));
+				}
+				session.add(pin.toString());
+			}
+			System.out.println(line);
+			int d = traj.get(shot)[0];
+			int[] tgt = {gard[0] + DIRS[d - 1][0], gard[1] + DIRS[d - 1][1]};
+			if (tgt[0] >= 1 && tgt[0] <= w && tgt[1] >= 1 && tgt[1] <= w && !inst.walls.contains(key(tgt[0], tgt[1]))) {
+				gard = tgt;
+			}
+			for (int i = 0; i < numFrogs; i++) {
+				frogs.set(i, new int[] {traj.get(shot)[1 + 2 * i], traj.get(shot)[2 + 2 * i]});
+			}
+		}
+		StringBuilder per = new StringBuilder();
+		for (int st = 0; st < schedule.length; st++) {
+			per.append(String.format(" h%d=%.3f", schedule[st], stageTotals[st]));
+		}
+		System.out.printf("RESULT mode=%s schedule=%s survived=%d/%d totalSolve=%.3f perStage:%s%n", mode, System.getProperty("gardener.schedule"), shots, shots, total, per);
+	}
+
+	/** The Gardener rules with every game step K planning in its own window of relative steps (no superseding). */
+	private static String windowRules() {
+		String[][] dirs = {{"1", "C2=C, R2=R+1"}, {"2", "C2=C, R2=R-1"}, {"3", "C2=C+1, R2=R"}, {"4", "C2=C-1, R2=R"}};
+		StringBuilder sb = new StringBuilder("dir(1..4).\n");
+		sb.append("{ move(K,T,D) : dir(D) } :- step(K,T).\n");
+		sb.append("hasmove(K,T) :- move(K,T,D).\n");
+		sb.append(":- step(K,T), not hasmove(K,T).\n");
+		sb.append(":- move(K,T,D1), move(K,T,D2), D1<D2.\n");
+		sb.append(":- pin(K,T,D), not move(K,T,D).\n");
+		for (String[] d : dirs) {
+			sb.append("playerAt(K,C2,R2,T) :- playerAt(K,C,R,T1), T1=T-1, step(K,T), move(K,T," + d[0] + "), " + d[1] + ", free(C2,R2).\n");
+			sb.append("playerAt(K,C,R,T) :- playerAt(K,C,R,T1), T1=T-1, step(K,T), move(K,T," + d[0] + "), " + d[1] + ", wall(C2,R2).\n");
+		}
+		sb.append("danger(K,F,C,R,0) :- frogAt(K,F,C,R).\n");
+		sb.append("danger(K,F,C,R,T) :- danger(K,F,C,R,T1), T1=T-1, step(K,T), playerAt(K,C,R,T).\n");
+		sb.append("danger(K,F,C,R2,T) :- danger(K,F,C,R,T1), T1=T-1, step(K,T), playerAt(K,PC,PR,T), R<PR, R2=R+1.\n");
+		sb.append("danger(K,F,C,R2,T) :- danger(K,F,C,R,T1), T1=T-1, step(K,T), playerAt(K,PC,PR,T), R>PR, R2=R-1.\n");
+		sb.append("danger(K,F,C2,R,T) :- danger(K,F,C,R,T1), T1=T-1, step(K,T), playerAt(K,PC,PR,T), C<PC, C2=C+1.\n");
+		sb.append("danger(K,F,C2,R,T) :- danger(K,F,C,R,T1), T1=T-1, step(K,T), playerAt(K,PC,PR,T), C>PC, C2=C-1.\n");
+		sb.append(":- playerAt(K,C,R,T), danger(K,F,C,R,T).\n");
+		return sb.toString();
+	}
+
 	private static void verifyPlan(Map<Integer, Integer> plan, int[] gard, List<int[]> frogs, Set<Long> walls, int t, int h, int w) {
 		int[] pos = gard.clone();
 		List<Set<Long>> cones = new ArrayList<>();
