@@ -381,6 +381,11 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			LOGGER.debug("Adding noGood (again) caused conflict, computing real backjumping level now.");
 			int backjumpLevel = learner.computeConflictFreeBackjumpingLevel(noGood);
 			if (backjumpLevel < 0) {
+				// The nogood is violated at decision level 0 and was NOT added to the store. If it is a structural
+				// nogood (reached here from ingest/fixContradiction), a warm reset would continue without it and
+				// later shots would return spurious answer sets; the remaining nogoods of the ingested batch are
+				// not in the store either. This is a level-0 conflict like the others: force a session rebuild.
+				endedInDecisionLevelZeroConflict = true;
 				return false;
 			}
 			choiceManager.backjump(backjumpLevel);

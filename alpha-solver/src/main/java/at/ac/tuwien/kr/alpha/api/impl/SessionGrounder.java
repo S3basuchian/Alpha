@@ -14,7 +14,6 @@ import at.ac.tuwien.kr.alpha.core.common.IntIterator;
 import java.util.List;
 
 import at.ac.tuwien.kr.alpha.core.common.NoGood;
-import at.ac.tuwien.kr.alpha.core.common.NoGoodInterface;
 import at.ac.tuwien.kr.alpha.core.grounder.NaiveGrounder;
 import at.ac.tuwien.kr.alpha.core.grounder.ProgramAnalyzingGrounder;
 import at.ac.tuwien.kr.alpha.api.programs.atoms.Atom;
@@ -71,14 +70,6 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 	private final Map<Integer, Integer> pendingChoiceOn = new LinkedHashMap<>();
 	private final Map<Integer, Integer> pendingChoiceOff = new LinkedHashMap<>();
 	private final Map<Integer, Set<Integer>> pendingHeadsToBodies = new LinkedHashMap<>();
-
-	// Registry ids of solver-internal nogoods (learned + enumeration) that the solver registered via
-	// {@link #register}. Tracked so their entries can be dropped from the grounder's dedup registry when
-	// the store tears them down at a shot boundary. Without this, a constraint added in a later shot that
-	// grounds to a structurally-identical nogood would be deduplicated against a stale entry and never
-	// reach the solver — silently losing the constraint (see {@link #forgetSolverInternalRegistrations}).
-	private final Set<Integer> registeredEnumerationIds = new LinkedHashSet<>();
-	private final Set<Integer> registeredLearnedIds = new LinkedHashSet<>();
 
 	private boolean replayOnNextBatch;
 
@@ -209,41 +200,14 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 		// and choice-combination exclusions that would invalidly block valid answer sets after the
 		// program is extended in a subsequent shot. A fresh solver re-discovers enumeration nogoods
 		// as it iterates.
-		int id = delegate.register(noGood);
-		// Track by type so the dedup-registry entry can be forgotten when the store drops this nogood at a
-		// shot boundary (enumeration: every shot; learned: on retraction). Otherwise a later constraint that
-		// grounds to a structurally-identical nogood would be deduped away and lost.
-		NoGoodInterface.Type type = noGood.getType();
-		if (type == NoGoodInterface.Type.TRANSIENT) {
-			registeredEnumerationIds.add(id);
-		} else if (type == NoGoodInterface.Type.LEARNT) {
-			registeredLearnedIds.add(id);
-		}
-		return id;
-	}
-
-	/**
-	 * Drop the grounder dedup-registry entries of solver-internal nogoods that the store is tearing down at
-	 * a shot boundary, so a constraint added in a later shot that grounds to a structurally-identical nogood
-	 * is re-emitted to the solver rather than silently deduplicated away.
-	 *
-	 * <p>Enumeration entries are always forgotten (they are purged from the store every shot). Learned
-	 * entries are forgotten only when {@code includeLearned} is true, i.e. on retraction, where the store
-	 * drops <em>all</em> learned nogoods; on a monotone reset learned nogoods are kept, so their registry
-	 * entries are kept too. Forgetting an id only affects future dedup decisions — it never removes anything
-	 * from the store — so at worst a later re-grounding re-emits a redundant (sound) nogood.
-	 *
-	 * @param includeLearned whether to also forget learned-nogood registry entries (true on retraction)
-	 */
-	void forgetSolverInternalRegistrations(boolean includeLearned) {
-		if (!registeredEnumerationIds.isEmpty()) {
-			delegate.forgetNoGoods(registeredEnumerationIds);
-			registeredEnumerationIds.clear();
-		}
-		if (includeLearned && !registeredLearnedIds.isEmpty()) {
-			delegate.forgetNoGoods(registeredLearnedIds);
-			registeredLearnedIds.clear();
-		}
+		//
+		// They are also NOT entered into the grounder's dedup registry; they only get an id. The solver drops
+		// them on its own schedule (enumeration and tainted nogoods at every shot boundary, all learned ones on
+		// retraction, some by learned-nogood deletion). If a nogood ground from the program later were
+		// structurally identical to a registered solver-internal one, it would be deduplicated away, never reach
+		// the solver or the cumulative record, and the rule instance (typically a constraint) would be lost as
+		// soon as the solver drops its twin. A duplicate in the store is merely redundant.
+		return delegate.allocateUnregisteredNoGoodId();
 	}
 
 	private static void mergeHeadsToBodies(Map<Integer, Set<Integer>> target, Map<Integer, Set<Integer>> src) {

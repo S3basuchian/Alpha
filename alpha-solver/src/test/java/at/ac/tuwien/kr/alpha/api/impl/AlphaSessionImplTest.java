@@ -1275,6 +1275,31 @@ public class AlphaSessionImplTest {
 		assertTrue(count5 > 0, "shot 5 must be SAT");
 	}
 
+	/**
+	 * Regression: a constraint whose ground nogood is structurally identical to a nogood the solver LEARNED in an
+	 * earlier shot must still reach the solver in its own right. In shot 1 the choice of {@code x} derives
+	 * {@code b} and {@code c}, which conflict through {@code :- f, b, c} (fact {@code f} is true at level 0), so the
+	 * solver learns the unit nogood {@code {T x}}. The constraint {@code :- x} added afterwards grounds to exactly
+	 * that nogood. It used to be deduplicated against the learned one in the grounder's registry and was therefore
+	 * never ingested; retracting {@code f} then dropped all learned nogoods and with them the only copy of the
+	 * constraint, so the session returned the answer set containing {@code x}. Which of the two guesses the solver
+	 * tries first depends on the branching heuristic, hence both mirror images are checked.
+	 */
+	@Test
+	public void lateConstraintEqualToLearnedNoGoodSurvivesRetraction() {
+		String[][] cases = {{"a", "{ na }"}, {"na", "{ a }"}};
+		for (String[] c : cases) {
+			String x = c[0];
+			AlphaSession session = new AlphaImpl().newSession();
+			session.add("a :- not na. na :- not a. b :- " + x + ". c :- " + x + ". :- f, b, c. f.");
+			assertTrue(session.solve().findFirst().isPresent(), "shot 1 must be SAT");
+			session.add(":- " + x + ".");
+			session.removeFacts("f.");
+			assertEquals(AnswerSetsParser.parse(c[1]), collect(session),
+					"constraint ':- " + x + ".' must hold after the retraction of f");
+		}
+	}
+
 	// --- helper ---------------------------------------------------------
 
 	/**

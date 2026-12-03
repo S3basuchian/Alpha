@@ -350,6 +350,14 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	}
 
 	/**
+	 * Allocates a nogood id that is not entered into the {@link NogoodRegistry}'s deduplication map. Used by the
+	 * session-mode wrapper for solver-internal (learned, enumeration) nogoods, see {@link NogoodRegistry#allocateId()}.
+	 */
+	public int allocateUnregisteredNoGoodId() {
+		return registry.allocateId();
+	}
+
+	/**
 	 * Purge the given derived atoms from the {@link WorkingMemory}. Used by the session-mode
 	 * retraction GC: when a derived atom is identified as dead (no live rule supports it anymore),
 	 * its working-memory entry from earlier shots would otherwise prevent re-grounding cascades. A

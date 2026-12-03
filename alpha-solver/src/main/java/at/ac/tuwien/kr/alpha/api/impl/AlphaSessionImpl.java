@@ -270,11 +270,8 @@ public final class AlphaSessionImpl implements AlphaSession {
 				grounder.selectiveWakeUpForNewRules(newRules);
 			}
 			if (retractionThisShot || DROP_LEARNED_EVERY_SHOT) {
-				// Retraction tears down the previous shot's enumeration nogoods AND drops all learned nogoods
-				// from the store; forget both from the grounder's dedup registry so a later constraint that
-				// grounds to a structurally-identical (now-dropped) nogood is re-emitted, not deduped away.
+				// Retraction drops all learned nogoods from the store.
 				// (Also taken on every shot under the N_s-only ablation switch, see DROP_LEARNED_EVERY_SHOT.)
-				sessionGrounder.forgetSolverInternalRegistrations(true);
 				((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods());
 				retractionThisShot = false;
 			} else {
@@ -283,9 +280,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 				// reuse, re-force the surviving units, and reset VSIDS. This is the dual of the retraction case:
 				// a fact added this shot can found a previously-unfounded atom, so nothing foundedness-derived may
 				// survive — the unconditional enumeration purge guarantees that. Structural nogoods are kept (no
-				// re-ground), so this stays far cheaper than a full rebuild. Forgetting only the enumeration
-				// registry entries (false) matches the store's purge; the kept LEARNT entries stay registered.
-				sessionGrounder.forgetSolverInternalRegistrations(false);
+				// re-ground), so this stays far cheaper than a full rebuild.
 				((DefaultSolver) liveSolver).resetForNewShot(sessionGrounder.survivingUnitNoGoods());
 			}
 			solver = liveSolver;

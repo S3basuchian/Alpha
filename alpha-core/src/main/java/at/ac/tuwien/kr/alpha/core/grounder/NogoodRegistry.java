@@ -34,6 +34,16 @@ public class NogoodRegistry {
 		}
 	}
 
+	/**
+	 * Allocates an id for a nogood WITHOUT entering it into the deduplication map. Session mode uses this for
+	 * solver-internal (learned, enumeration) nogoods: the solver may drop those at any time (shot-boundary purge,
+	 * retraction, learned-nogood deletion), so a structurally identical nogood ground from the program later must
+	 * never be deduplicated against them, or it would be lost together with them.
+	 */
+	int allocateId() {
+		return ID_GENERATOR.getNextId();
+	}
+
 	int register(NoGood noGood) {
 		if (!registeredIdentifiers.containsKey(noGood)) {
 			int noGoodId = ID_GENERATOR.getNextId();
