@@ -18,6 +18,7 @@ set -u
 source "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 
 CONFIG="${1:?config token required}"
+resolve_config
 V="${2:?vertex count required}"
 E="${3:?edge count required}"
 SHOTS="${4:?shot count required}"

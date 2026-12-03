@@ -1,0 +1,7 @@
+# <first board size> <last board size>: one shot per size, the board grows by one row and column
+4 16
+4 20
+4 24
+4 28
+4 32
+4 40

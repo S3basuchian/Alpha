@@ -39,7 +39,23 @@ MAIN_PKG="at.ac.tuwien.kr.alpha.app.examples"
 
 # announce <bench> <instance-label> — self-identifying lines the postprocessor keys on, so it
 # never has to depend on copperbench's run-directory naming. Uses the wrapper's $CONFIG.
-announce() { echo "RESULT_BENCH=$1"; echo "RESULT_CONFIG=${CONFIG:-?}"; echo "RESULT_INSTANCE=$2"; }
+announce() { echo "RESULT_BENCH=$1"; echo "RESULT_CONFIG=${CONFIG_LABEL:-${CONFIG:-?}}"; echo "RESULT_INSTANCE=$2"; }
+
+# alpha-plain = the session WITHOUT previous-answer-set guidance and restarts (both are on by default since
+# 2026-12): it runs exactly like alpha-mss with the two features switched off, and is reported as alpha-plain.
+PLAIN_FLAG="-Dalpha.session.modelGuidance=off -Dalpha.solver.restartUnit=0"
+resolve_config() {
+    CONFIG_LABEL="$CONFIG"
+    case "$CONFIG" in
+        alpha-plain)       CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS $PLAIN_FLAG" ;;
+        # Retention ablations (default: all learned nogoods are dropped at a retraction, completion nogoods and
+        # what was learned through them are discarded at every shot):
+        #   alpha-selective    drop only the learned nogoods that depend on a retracted fact
+        #   alpha-closedworld  as selective, and keep completion nogoods (and their resolvents) under their condition
+        alpha-selective)   CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS -Dalpha.session.retention=selective" ;;
+        alpha-closedworld) CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS -Dalpha.session.retention=closedworld" ;;
+    esac
+}
 
 # emit <seconds> — print the one canonical result line the postprocessor greps for.
 emit() { echo "RESULT_SECONDS=$1"; }

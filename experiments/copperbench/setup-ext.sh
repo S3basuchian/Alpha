@@ -11,6 +11,11 @@
 #
 # Ext benchmarks (name -> wrapper, configs, instances):
 #   <bench>-nsonly     (6x) the paper's own instance lists, config alpha-nsonly only (N_s-only ablation column)
+#   <bench>-plain      (6x) the paper's own instance lists, config alpha-plain only (session without
+#                      previous-answer-set guidance and restarts, i.e. the session as measured for AAAI)
+#   <bench>-retention  (6x) the paper's own instance lists, configs alpha-selective and alpha-closedworld
+#                      (learned / completion nogoods kept under conditions instead of dropped)
+#   queens             clingo's incremental n-Queens (board grows by one row and column per shot)
 #   groundexp-sys      DLV2 rebuilt + Incremental-DLV2 on ground explosion (maxAS=2)
 #   groundexp-1as      ground explosion at maxAS=1: Alpha/clingo re-run + ProASP (paper constraint / sel reformulation)
 #   cutedge-sys        DLV2 rebuilt, Incremental-DLV2, ProASP hybrid
@@ -39,7 +44,9 @@ EXT_TIMEOUT="${EXT_TIMEOUT:-1800}"
 EXT_MEM="${EXT_MEM:-64000}"
 ALL_EXT="groundexp-nsonly cutedge-nsonly reach-nsonly coloring-nsonly coloring-grow-nsonly gardener-nsonly
          groundexp-sys groundexp-1as cutedge-sys reach-sys coloring-sys coloring-grow-sys gardener-sys
-         coloring-nl gardener-nl"
+         coloring-nl gardener-nl
+         groundexp-plain cutedge-plain reach-plain coloring-plain coloring-grow-plain gardener-plain queens
+         groundexp-retention cutedge-retention reach-retention coloring-retention coloring-grow-retention gardener-retention"
 EXT_BENCHES="${EXT_BENCHES:-$ALL_EXT}"
 
 SEEDS=(); for ((k=0; k<NUM_SAMPLES; k++)); do SEEDS+=($((BASE_SEED + k))); done
@@ -58,13 +65,16 @@ echo "==> external systems"
 wrapper_of() {  # ext benchmark name -> wrapper script
     case "$1" in
         *-nsonly)        echo "run-${1%-nsonly}.sh" ;;
+        *-plain)         echo "run-${1%-plain}.sh" ;;
+        *-retention)     echo "run-${1%-retention}.sh" ;;
+        queens)          echo "run-queens.sh" ;;
         groundexp-1as)   echo "run-groundexp-1as.sh" ;;
         coloring-nl)     echo "run-coloring-nl.sh" ;;
         gardener-nl)     echo "run-gardener-nl.sh" ;;
         *-sys)           echo "run-${1%-sys}.sh" ;;
     esac
 }
-configs_of() { case "$1" in *-nsonly) echo "nsonly.configs" ;; *) echo "$1.configs" ;; esac; }
+configs_of() { case "$1" in *-nsonly) echo "nsonly.configs" ;; *-plain) echo "plain.configs" ;; *-retention) echo "retention.configs" ;; *) echo "$1.configs" ;; esac; }
 
 gen_gardener_spec() {  # W F seed
     local f="$EXAMPLES/gardener/instances/inst-W$1-f$2-d5-s$3.spec"
@@ -78,8 +88,10 @@ echo "==> instances (NUM_SAMPLES=$NUM_SAMPLES, seeds ${SEEDS[0]}..${SEEDS[${#SEE
 for b in $EXT_BENCHES; do
     inst="$HERE/$b.instances"
     case "$b" in
-      *-nsonly)
-        base="${b%-nsonly}"
+      queens)
+        read_sizes queens > "$inst" ;;
+      *-nsonly|*-plain|*-retention)
+        base="${b%-nsonly}"; base="${base%-plain}"; base="${base%-retention}"
         [[ -s "$HERE/$base.instances" ]] || { echo "FATAL: $base.instances missing — run setup.sh first" >&2; exit 1; }
         cp "$HERE/$base.instances" "$inst" ;;
       groundexp-sys|groundexp-1as)

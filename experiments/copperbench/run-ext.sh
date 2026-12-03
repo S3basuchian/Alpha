@@ -12,7 +12,9 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 RUN_DIR="${RUN_DIR:-$REPO_ROOT}"
 ALL_EXT="groundexp-nsonly cutedge-nsonly reach-nsonly coloring-nsonly coloring-grow-nsonly gardener-nsonly
          groundexp-sys groundexp-1as cutedge-sys reach-sys coloring-sys coloring-grow-sys gardener-sys
-         coloring-nl gardener-nl"
+         coloring-nl gardener-nl
+         groundexp-plain cutedge-plain reach-plain coloring-plain coloring-grow-plain gardener-plain queens
+         groundexp-retention cutedge-retention reach-retention coloring-retention coloring-grow-retention gardener-retention"
 EXT_BENCHES="${EXT_BENCHES:-$ALL_EXT}"
 command -v copperbench >/dev/null 2>&1 || { echo "ERROR: copperbench not on PATH" >&2; exit 1; }
 mkdir -p "$RUN_DIR"; cd "$RUN_DIR"

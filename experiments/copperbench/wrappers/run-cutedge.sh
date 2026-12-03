@@ -13,6 +13,7 @@ set -u
 source "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 
 CONFIG="${1:?config token required}"
+resolve_config
 V="${2:?vertex count required}"
 PCT="${3:?edge percent required}"
 SEED="${4:?sample seed required}"

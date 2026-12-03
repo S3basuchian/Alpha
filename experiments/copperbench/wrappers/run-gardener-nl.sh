@@ -18,6 +18,7 @@ set -u
 source "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 
 CONFIG="${1:?config token required}"
+resolve_config
 W="${2:?garden size required}"
 H="${3:?horizon required}"
 F="${4:?frog count required}"

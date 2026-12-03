@@ -8,6 +8,7 @@ source "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 
 MAXAS="${GE_MAXAS:-2}"   # GE_MAXAS=1 only for the ProASP comparison benchmark (groundexp-1as)
 CONFIG="${1:?config token required}"
+resolve_config
 N="${2:?domain size required}"
 SHOTS="${3:?shot count required}"
 SEED="${4:?sample seed required}"

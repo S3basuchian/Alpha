@@ -29,6 +29,8 @@ export RUN_DIR="${RUN_DIR:-$REPO_ROOT}"
 PARTITION="${PARTITION:-sunnycove}"
 export EXT_BENCHES="groundexp-nsonly cutedge-nsonly reach-nsonly coloring-nsonly coloring-grow-nsonly gardener-nsonly
                     coloring-nl
+                    groundexp-plain cutedge-plain reach-plain coloring-plain coloring-grow-plain gardener-plain queens
+                    groundexp-retention cutedge-retention reach-retention coloring-retention coloring-grow-retention gardener-retention
                     groundexp-sys groundexp-1as cutedge-sys reach-sys coloring-sys coloring-grow-sys gardener-sys"
 
 command -v copperbench >/dev/null 2>&1 || { echo "ERROR: copperbench not on PATH" >&2; exit 1; }
