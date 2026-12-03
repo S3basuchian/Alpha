@@ -145,7 +145,7 @@ public class AnalyzeUnjustified {
 				}
 				Atom lb = lit.getAtom().substitute(sigma);
 				log("Found: {}, searching falsifying ground instances of {} (with unifier from the head) now.", lit, lb);
-				AssignedAtomsIterator assignedAtomsOverPredicate = getAssignedAtomsOverPredicate(lb.getPredicate());
+				Iterator<Atom> assignedAtomsOverPredicate = getAssignedAtomsMatching(lb);
 				while (assignedAtomsOverPredicate.hasNext()) {
 					Atom lg = assignedAtomsOverPredicate.next();
 					log("Considering: {}", lg);
@@ -221,7 +221,7 @@ public class AnalyzeUnjustified {
 			Set<Unifier> vYp = new LinkedHashSet<>();
 
 			log("Checking atoms over predicate: {}", b.getPredicate());
-			AssignedAtomsIterator assignedAtomsOverPredicate = getAssignedAtomsOverPredicate(b.getPredicate());
+			Iterator<Atom> assignedAtomsOverPredicate = getAssignedAtomsMatching(bSigmaY);
 			atomLoop: while (assignedAtomsOverPredicate.hasNext()) {
 				Atom atom = assignedAtomsOverPredicate.next();
 				// Check that atom is justified/true.
@@ -289,6 +289,59 @@ public class AnalyzeUnjustified {
 		}
 		sb.append(string);
 		return sb.toString();
+	}
+
+	private static final boolean PREFILTER = !Boolean.getBoolean("alpha.justification.noPrefilter");
+
+	/**
+	 * Atoms over the pattern's predicate that agree with the pattern on all of its ground arguments. Every caller
+	 * unifies the candidates with the pattern anyway, so candidates differing in a ground argument can never match;
+	 * skipping them here avoids building and unifying one atom per fact.
+	 */
+	private Iterator<Atom> getAssignedAtomsMatching(Atom pattern) {
+		Predicate predicate = pattern.getPredicate();
+		Iterator<Atom> all = getAssignedAtomsOverPredicate(predicate);
+		if (!PREFILTER) {
+			return all;
+		}
+		List<Term> patternTerms = pattern.getTerms();
+		int n = patternTerms.size();
+		int[] groundPos = new int[n];
+		int cnt = 0;
+		for (int i = 0; i < n; i++) {
+			if (patternTerms.get(i).isGround()) {
+				groundPos[cnt++] = i;
+			}
+		}
+		if (cnt == 0) {
+			return all;
+		}
+		final int groundCount = cnt;
+		List<Atom> out = new ArrayList<>();
+		List<Atom> assigned = this.assignedAtoms.get(predicate);
+		if (assigned != null) {
+			candidates: for (Atom atom : assigned) {
+				List<Term> terms = atom.getTerms();
+				for (int k = 0; k < groundCount; k++) {
+					if (!patternTerms.get(groundPos[k]).equals(terms.get(groundPos[k]))) {
+						continue candidates;
+					}
+				}
+				out.add(atom);
+			}
+		}
+		LinkedHashSet<Instance> facts = factsFromProgram.get(predicate);
+		if (facts != null) {
+			instances: for (Instance instance : facts) {
+				for (int k = 0; k < groundCount; k++) {
+					if (!patternTerms.get(groundPos[k]).equals(instance.terms.get(groundPos[k]))) {
+						continue instances;
+					}
+				}
+				out.add(Atoms.newBasicAtom(predicate, instance.terms));
+			}
+		}
+		return out.iterator();
 	}
 
 	private AssignedAtomsIterator getAssignedAtomsOverPredicate(Predicate predicate) {
