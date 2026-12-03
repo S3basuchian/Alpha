@@ -975,8 +975,52 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	private void groundAndRegister(final CompiledRule nonGroundRule, final List<Substitution> substitutions, final Map<Integer, NoGood> newNoGoods) {
 		for (Substitution substitution : substitutions) {
 			List<NoGood> generatedNoGoods = noGoodGenerator.generateNoGoodsFromGroundSubstitution(nonGroundRule, substitution);
-			registry.register(generatedNoGoods, newNoGoods);
+			if (sessionMode) {
+				// EXPERIMENT (constraint retraction): remember which registered nogood ids this rule produced,
+				// including ids it shares with other sources through registry deduplication.
+				Set<Integer> ids = ruleIdToNoGoodIds.computeIfAbsent(nonGroundRule.getRuleId(), k -> new LinkedHashSet<>());
+				for (NoGood ng : generatedNoGoods) {
+					ids.add(registry.registerOne(ng, newNoGoods));
+				}
+			} else {
+				registry.register(generatedNoGoods, newNoGoods);
+			}
 		}
+	}
+
+	/** EXPERIMENT (constraint retraction): rule id -> ids of nogoods registered from its ground instances (session mode). */
+	private final Map<Integer, Set<Integer>> ruleIdToNoGoodIds = new HashMap<>();
+
+	/** EXPERIMENT: find a known non-ground rule by its textual form. */
+	public CompiledRule findKnownRuleByString(String text) {
+		for (CompiledRule r : knownNonGroundRules.values()) {
+			if (r.toString().equals(text)) {
+				return r;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * EXPERIMENT (naive constraint retraction): stop instantiating the constraint and return the ids of the
+	 * nogoods its instances produced so far (forgotten from the registry so re-adding re-emits them).
+	 */
+	public Set<Integer> retractConstraintExperimental(CompiledRule rule) {
+		if (!sessionMode) {
+			throw new IllegalStateException("retractConstraintExperimental requires session mode");
+		}
+		knownNonGroundRules.remove(rule.getRuleId());
+		pendingFixedRules.removeIf(r -> r.getRuleId() == rule.getRuleId());
+		for (ArrayList<FirstBindingAtom> list : rulesUsingPredicateWorkingMemory.values()) {
+			list.removeIf(fba -> fba.rule.getRuleId() == rule.getRuleId());
+		}
+		uniqueHeadSetDirty = true;
+		Set<Integer> ids = ruleIdToNoGoodIds.remove(rule.getRuleId());
+		if (ids == null) {
+			ids = new LinkedHashSet<>();
+		}
+		registry.forget(ids);
+		return ids;
 	}
 
 	@Override

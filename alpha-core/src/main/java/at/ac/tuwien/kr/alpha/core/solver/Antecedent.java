@@ -24,4 +24,12 @@ public interface Antecedent {
 		return false;
 	}
 
+	/**
+	 * EXPERIMENT (selective retention): the units (facts) this antecedent's own derivation relied on, if it is a
+	 * learned nogood; {@code null} (empty) otherwise. See {@link RetractionDeps}.
+	 */
+	default java.util.BitSet retractionDeps() {
+		return null;
+	}
+
 }

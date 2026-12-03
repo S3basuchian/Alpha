@@ -138,6 +138,15 @@ public final class IncrementalColoringBenchmark {
 
 		// ---- batch: replay the identical edit stream, rebuilding each shot. ----
 		List<Boolean> batchTimedOut = new ArrayList<>();
+		if (Boolean.getBoolean("coloring.skipBatch")) {
+			double t = 0;
+			for (double d : liveTimes) {
+				t += d;
+			}
+			System.out.printf("%n  total live:  %.3fs over %d shots (batch skipped)%n", t, liveTimes.length);
+			exec.shutdownNow();
+			return;
+		}
 		double[] batchTimes = runBatchReplay(alpha, exec, timeoutSec, rules, baseFacts, ops, liveTimes.length, batchTimedOut);
 
 		exec.shutdownNow();
@@ -386,6 +395,30 @@ public final class IncrementalColoringBenchmark {
 					}
 				}
 				return grow(numV, rnd);
+			case 4: // edge rotation: retract one existing edge and add one new edge in the same shot
+				if (edgeKeys.isEmpty()) {
+					return grow(numV, rnd);
+				}
+				List<String> rotKeys = new ArrayList<>(edgeKeys);
+				String outKey = rotKeys.get(rnd.nextInt(rotKeys.size()));
+				for (int tries = 0; tries < 200; tries++) {
+					int a = 1 + rnd.nextInt(numV);
+					int b = 1 + rnd.nextInt(numV);
+					if (a == b) {
+						continue;
+					}
+					int lo = Math.min(a, b);
+					int hi = Math.max(a, b);
+					String key = lo + "," + hi;
+					if (!edgeKeys.contains(key)) {
+						String[] ab = outKey.split(",");
+						List<String> added = new ArrayList<>();
+						added.add(edgeFact(lo, hi));
+						return new Op("rotate", added, edgeFact(Integer.parseInt(ab[0]), Integer.parseInt(ab[1])),
+								List.of(key), outKey, null, null, numV);
+					}
+				}
+				return Op.retract(outKey, numV);
 			case 2: // retract an existing edge
 				if (edgeKeys.isEmpty()) {
 					return grow(numV, rnd);
@@ -420,6 +453,9 @@ public final class IncrementalColoringBenchmark {
 		int i = shot - 2;
 		switch (ROTATION) {
 			case "grow":       return 0;                    // pure pendant growth (monotone)
+			case "rotate":     return 4;                    // edge rotation: retract one edge AND add one new edge
+			case "retract":    return 2;                    // pure retraction
+			case "swap":       return (i % 2 == 0) ? 2 : 1; // alternate retract / add-edge
 			case "monotone":   return (i % 2 == 0) ? 0 : 2; // grow / retract (both non-invalidating)
 			case "noconstrain": return i % 3;               // grow / add-edge / retract
 			default:           return i % 4;                // "mix": grow / add-edge / retract / constrain

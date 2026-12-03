@@ -113,8 +113,42 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 		// true) is inert once that atom is closed to false, and re-adding the fact cheaply re-activates it — so
 		// no dead-atom scan, no atom removal, and no working-memory purge are needed. The surviving units are
 		// re-asserted in place by {@link DefaultSolver#retractInPlace}.
+		for (Integer id : retractedUnitNoGoodIds) {
+			NoGood unit = cumulativeNoGoods.get(id);
+			if (unit != null && unit.size() == 1) {
+				retractedUnitAtoms.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.factBit(
+						at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.atomOf(unit.getLiteral(0))));
+			} else {
+				retractedUnitAtomsComplete = false;
+			}
+		}
 		cumulativeNoGoods.keySet().removeAll(retractedUnitNoGoodIds);
 		delegate.forgetNoGoods(retractedUnitNoGoodIds);
+	}
+
+	// EXPERIMENT (selective retention): atoms of the fact units retracted since the last solve.
+	private java.util.BitSet retractedUnitAtoms = new java.util.BitSet();
+	private boolean retractedUnitAtomsComplete = true;
+
+	/** EXPERIMENT (selective retention): retracted fact atoms since the last call; null if some could not be identified. */
+	java.util.BitSet drainRetractedUnitAtoms() {
+		java.util.BitSet result = retractedUnitAtomsComplete ? retractedUnitAtoms : null;
+		retractedUnitAtoms = new java.util.BitSet();
+		retractedUnitAtomsComplete = true;
+		return result;
+	}
+
+	/** EXPERIMENT (constraint retraction): remove the given nogood ids from the cumulative record; return the nogoods. */
+	List<NoGood> gcRetractedConstraintNoGoods(Set<Integer> ids) {
+		List<NoGood> removed = new java.util.ArrayList<>();
+		for (Integer id : ids) {
+			NoGood ng = cumulativeNoGoods.remove(id);
+			if (ng != null) {
+				removed.add(ng);
+			}
+		}
+		delegate.forgetNoGoods(ids);
+		return removed;
 	}
 
 	/**

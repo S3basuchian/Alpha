@@ -53,6 +53,27 @@ public class NoGood implements NoGoodInterface, Comparable<NoGood> {
 	protected final int[] literals;
 	private final boolean head;
 	private final Type type;
+	/** EXPERIMENT (selective retention): units this learned nogood's derivation relied on; null = none. */
+	private java.util.BitSet retractionDeps;
+
+	/** EXPERIMENT (closed-world retention): a grounder-emitted completion nogood kept under a validity condition. */
+	private boolean conditionalCompletion;
+
+	public boolean isConditionalCompletion() {
+		return conditionalCompletion;
+	}
+
+	public void markConditionalCompletion() {
+		this.conditionalCompletion = true;
+	}
+
+	public java.util.BitSet getRetractionDeps() {
+		return retractionDeps;
+	}
+
+	public void setRetractionDeps(java.util.BitSet retractionDeps) {
+		this.retractionDeps = retractionDeps;
+	}
 
 	public NoGood(int... literals) {
 		this(STATIC, literals, false);
@@ -185,6 +206,11 @@ public class NoGood implements NoGoodInterface, Comparable<NoGood> {
 			@Override
 			public boolean fromTransient() {
 				return NoGood.this.type == TRANSIENT;
+			}
+
+			@Override
+			public java.util.BitSet retractionDeps() {
+				return NoGood.this.retractionDeps;
 			}
 
 			@Override

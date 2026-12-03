@@ -1,0 +1,26 @@
+ADD r(X,Y) :- e(X,Y).
+ADD r(X,Z) :- r(X,Y), e(Y,Z).
+ADD in(X) :- v(X), not out(X).
+ADD out(X) :- v(X), not in(X).
+ADD :- in(X), in(Y), r(X,Y), r(Y,X), X != Y.
+ADD blocked(X) :- v(X), not in(X), not mark(X).
+ADD :- blocked(X), blocked(Y), e(X,Y), need(X).
+ADD v(2).
+ADD v(3).
+ADD v(4).
+ADD v(5).
+ADD v(6).
+ADD e(3,6).
+ADD e(5,3).
+ADD e(4,3).
+ADD e(6,1).
+ADD blocked(6).
+ADD need(3).
+ADD e(2,1).
+ADD e(6,5).
+ADD e(4,5).
+ADD mark(2).
+ADD in(6).
+ADD e(4,6).
+SOLVEALL
+SOLVE

@@ -72,6 +72,26 @@ public interface NoGoodStore {
 	 */
 	void purgeTransientNoGoods();
 
+	/** EXPERIMENT (selective retention): see {@link NoGoodStoreAlphaRoaming#dropLearnedNoGoodsDependingOn}. */
+	default int[] dropLearnedNoGoodsDependingOn(java.util.BitSet retracted, boolean selective) {
+		throw new UnsupportedOperationException("This NoGoodStore does not support dropLearnedNoGoodsDependingOn.");
+	}
+
+	/** DIAGNOSIS: {transient nogoods currently tracked, learned nogoods currently tracked}. */
+	default int[] countTransientAndLearned() {
+		return new int[] {0, 0};
+	}
+
+	/** EXPERIMENT (selective retention): re-force kept learned unit nogoods after a trail clear. */
+	default void reassertLearnedUnits() {
+		throw new UnsupportedOperationException("This NoGoodStore does not support reassertLearnedUnits.");
+	}
+
+	/** EXPERIMENT (constraint retraction): remove the given static (headless) nogoods from the store. */
+	default void removeStaticNoGoods(Collection<NoGood> noGoods) {
+		throw new UnsupportedOperationException("This NoGoodStore does not support removeStaticNoGoods.");
+	}
+
 	/** DIAGNOSIS: literal arrays of all learned nogoods currently in the store. */
 	default java.util.List<int[]> inspectLearnedLiterals() {
 		throw new UnsupportedOperationException("This NoGoodStore does not support inspectLearnedLiterals.");

@@ -80,11 +80,81 @@ public final class AlphaSessionImpl implements AlphaSession {
 	private boolean retractionThisShot;
 
 	/** DIAGNOSIS: the live solver's learned nogoods as signed atom strings; empty when there is no live solver. */
+	/** EXPERIMENT (closed-world retention): the "no fact of predicate p is added" conditions this shot's additions break. */
+	private static java.util.BitSet brokenByAddedFacts(Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> changedFactPredicates) {
+		java.util.BitSet broken = new java.util.BitSet();
+		// -Dalpha.session.retention.ignoreAdds=true is deliberately UNSOUND: it exists to check that the fuzzer notices.
+		if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.CLOSED_WORLD && !Boolean.getBoolean("alpha.session.retention.ignoreAdds")) {
+			for (at.ac.tuwien.kr.alpha.api.programs.Predicate predicate : changedFactPredicates) {
+				broken.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(predicate));
+			}
+		}
+		return broken;
+	}
+
+	/** EXPERIMENT (selective retention): {retraction shots, learned before, dependent, independent} totals. */
+	public long[] retentionStats() {
+		return liveSolver instanceof DefaultSolver ? ((DefaultSolver) liveSolver).retentionStats : new long[4];
+	}
+
 	public List<String[]> diagnoseLearnedNoGoods() {
 		if (liveSolver instanceof DefaultSolver) {
 			return ((DefaultSolver) liveSolver).diagnoseLearnedNoGoods();
 		}
 		return new ArrayList<>();
+	}
+
+	/** EXPERIMENT (constraint retraction): structural nogoods of retracted constraints, removed from the live store at the next solve. */
+	private final List<at.ac.tuwien.kr.alpha.core.common.NoGood> pendingStructuralRemovals = new ArrayList<>();
+
+	/**
+	 * EXPERIMENT (naive constraint retraction, not part of the paper's fragment): retract constraints that were
+	 * added before the last solve. Matches each constraint of the fragment against the grounder's known rules by
+	 * textual form; its nogood instances are removed from the store at the next solve, which then runs the
+	 * retraction reset (all learned nogoods dropped). Constraints still pending (never solved) are not handled.
+	 */
+	public int removeConstraintsExperimental(String aspCode) {
+		if (grounder == null) {
+			throw new IllegalStateException("removeConstraintsExperimental requires a solved session");
+		}
+		NormalProgram normalized = alpha.normalizeProgram(alpha.readProgramString(aspCode));
+		InternalProgram intern = (InternalProgram) alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
+		// Keep the accumulated program in step, so a full rebuild (e.g. after a dl-0 UNSAT shot) does not
+		// resurrect the retracted constraint.
+		Set<String> textsToRemove = new HashSet<>();
+		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<?> r : alpha.readProgramString(aspCode).getRules()) {
+			textsToRemove.add(r.toString());
+		}
+		ASPCore2Program current = programBuilder.build();
+		ASPCore2ProgramBuilder rebuilt = Programs.builder();
+		for (Atom f : current.getFacts()) {
+			rebuilt.addFact(f);
+		}
+		List<at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head>> kept = new ArrayList<>();
+		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> r : current.getRules()) {
+			if (!textsToRemove.contains(r.toString())) {
+				kept.add(r);
+			}
+		}
+		rebuilt.addRules(kept);
+		rebuilt.addInlineDirectives(current.getInlineDirectives());
+		rebuilt.addTestCases(current.getTestCases());
+		this.programBuilder = rebuilt;
+		int removed = 0;
+		for (CompiledRule r : intern.getRules()) {
+			if (!r.isConstraint()) {
+				throw new IllegalArgumentException("only constraints can be retracted: " + r);
+			}
+			CompiledRule known = grounder.findKnownRuleByString(r.toString());
+			if (known == null) {
+				continue;
+			}
+			Set<Integer> ids = grounder.retractConstraintExperimental(known);
+			pendingStructuralRemovals.addAll(sessionGrounder.gcRetractedConstraintNoGoods(ids));
+			retractionThisShot = true;
+			removed++;
+		}
+		return removed;
 	}
 
 	/**
@@ -132,7 +202,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// only add restrictions and don't weaken anything — they are sound to add between shots.
 		// Until learned-nogood provenance tracking lands, reject head-bearing rule extension; users
 		// wanting to rewrite rules can call reset() first.
-		if (atomStore != null) {
+		if (atomStore != null && !Boolean.getBoolean("alpha.session.allowRuleAdd")) {
 			for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<?> r : program.getRules()) {
 				if (!r.isConstraint()) {
 					throw new IllegalStateException(
@@ -266,13 +336,30 @@ public final class AlphaSessionImpl implements AlphaSession {
 			List<CompiledRule> newRules = applyPendingRuleFragments();
 			Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> changedFactPredicates = applyPendingFacts();
 			grounder.selectiveWakeUpForNewFacts(changedFactPredicates);
+			changedFactPredicates.addAll(fragmentFactPredicates);
+			fragmentFactPredicates.clear();
 			if (!newRules.isEmpty()) {
 				grounder.selectiveWakeUpForNewRules(newRules);
 			}
 			if (retractionThisShot || DROP_LEARNED_EVERY_SHOT) {
-				// Retraction drops all learned nogoods from the store.
+				// Retraction tears down the previous shot's enumeration nogoods AND drops all learned nogoods
+				// from the store. Neither kind is in the grounder's dedup registry (see SessionGrounder#register),
+				// so a constraint that grounds to a structurally-identical nogood is always emitted in its own right.
 				// (Also taken on every shot under the N_s-only ablation switch, see DROP_LEARNED_EVERY_SHOT.)
-				((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods());
+				final boolean pendingStructuralRemovalsWereEmpty = pendingStructuralRemovals.isEmpty();
+				if (!pendingStructuralRemovals.isEmpty()) {
+					((DefaultSolver) liveSolver).removeStructuralNoGoods(pendingStructuralRemovals);
+					pendingStructuralRemovals.clear();
+				}
+				java.util.BitSet retractedAtoms = sessionGrounder.drainRetractedUnitAtoms();
+				if (retractedAtoms != null) {
+					retractedAtoms.or(brokenByAddedFacts(changedFactPredicates));
+				}
+				if (retractionThisShot && !DROP_LEARNED_EVERY_SHOT && retractedAtoms != null && pendingStructuralRemovalsWereEmpty) {
+					((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods(), retractedAtoms);
+				} else {
+					((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods());
+				}
 				retractionThisShot = false;
 			} else {
 				// Monotone (add-only) shot: full trail clear T ← ∅, purge the previous shot's enumeration and
@@ -281,7 +368,12 @@ public final class AlphaSessionImpl implements AlphaSession {
 				// a fact added this shot can found a previously-unfounded atom, so nothing foundedness-derived may
 				// survive — the unconditional enumeration purge guarantees that. Structural nogoods are kept (no
 				// re-ground), so this stays far cheaper than a full rebuild.
-				((DefaultSolver) liveSolver).resetForNewShot(sessionGrounder.survivingUnitNoGoods());
+				java.util.BitSet broken = brokenByAddedFacts(changedFactPredicates);
+				if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.CLOSED_WORLD && !broken.isEmpty()) {
+					((DefaultSolver) liveSolver).resetForNewShot(sessionGrounder.survivingUnitNoGoods(), broken);
+				} else {
+					((DefaultSolver) liveSolver).resetForNewShot(sessionGrounder.survivingUnitNoGoods());
+				}
 			}
 			solver = liveSolver;
 		}
@@ -367,6 +459,9 @@ public final class AlphaSessionImpl implements AlphaSession {
 	 * + any embedded facts into the persistent grounder. Returns the list of newly-added compiled
 	 * rules so the caller can wake up affected predicates.
 	 */
+	/** EXPERIMENT (closed-world retention): predicates of facts that arrived inside rule fragments this shot. */
+	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> fragmentFactPredicates = new HashSet<>();
+
 	private List<CompiledRule> applyPendingRuleFragments() {
 		List<CompiledRule> allNewRules = new ArrayList<>();
 		if (pendingRuleFragments.isEmpty()) {
@@ -379,6 +474,9 @@ public final class AlphaSessionImpl implements AlphaSession {
 			allNewRules.addAll(intern.getRules());
 			if (!intern.getFacts().isEmpty()) {
 				grounder.extendWithFacts(intern.getFacts());
+				for (Atom fact : intern.getFacts()) {
+					fragmentFactPredicates.add(fact.getPredicate());
+				}
 			}
 		}
 		pendingRuleFragments.clear();

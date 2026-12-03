@@ -169,9 +169,21 @@ public class NoGoodGenerator {
 			// falsifies it — so tag it TRANSIENT: the between-shot purge drops it and taints any learned
 			// resolvent, exactly as for foundedness nogoods. In one-shot mode the program is fixed, so keep the
 			// permanent SUPPORT tag.
-			result.add(keepFactsAsLiterals
-					? NoGood.supportTransient(headLiteral, bodyRepresentingLiteral)
-					: NoGood.support(headLiteral, bodyRepresentingLiteral));
+			if (keepFactsAsLiterals && at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.CLOSED_WORLD) {
+				// EXPERIMENT (closed-world retention): the completion nogood stays valid until a fact of the head
+				// predicate is added (head-bearing rules cannot be added to a session). Emit it as a droppable
+				// nogood carrying exactly that condition instead of purging it at every shot boundary.
+				NoGood completion = NoGood.learnt(headLiteral, negateLiteral(bodyRepresentingLiteral));
+				java.util.BitSet condition = new java.util.BitSet();
+				condition.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(nonGroundRule.getHeadAtom().getPredicate()));
+				completion.setRetractionDeps(condition);
+				completion.markConditionalCompletion();
+				result.add(completion);
+			} else {
+				result.add(keepFactsAsLiterals
+						? NoGood.supportTransient(headLiteral, bodyRepresentingLiteral)
+						: NoGood.support(headLiteral, bodyRepresentingLiteral));
+			}
 		}
 
 		// If the body of the rule contains negation, add choices.

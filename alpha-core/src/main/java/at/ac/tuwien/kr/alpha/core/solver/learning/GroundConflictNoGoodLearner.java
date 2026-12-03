@@ -109,6 +109,8 @@ public class GroundConflictNoGoodLearner {
 		 * for the answer-set-blocked program and must not be retained across shots.
 		 */
 		public final boolean transientDerived;
+		/** EXPERIMENT (selective retention): units the learned nogood's derivation relied on; null = none. */
+		public java.util.BitSet retractionDeps;
 
 		private ConflictAnalysisResult() {
 			learnedNoGood = null;
@@ -213,6 +215,12 @@ public class GroundConflictNoGoodLearner {
 		// current decision level below) is an enumeration nogood. If so, the learned resolvent is sound only
 		// for the answer-set-blocked program and must be registered as enumeration-scoped by the caller.
 		boolean transientDerived = conflictReason.fromTransient();
+		final boolean trackDeps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK && assignment instanceof TrailAssignment;
+		java.util.BitSet deps = trackDeps ? conflictReason.retractionDeps() : null;
+		if (trackDeps && conflictReason.getReasonLiterals().length == 1) {
+			deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.with(deps,
+					at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.factBit(atomOf(conflictReason.getReasonLiterals()[0])));
+		}
 		conflictReason.bumpActivity();
 		TrailAssignment.TrailBackwardsWalker trailWalker = ((TrailAssignment)assignment).getTrailBackwardsWalker();
 		if (LOGGER.isTraceEnabled()) {
@@ -258,6 +266,9 @@ public class GroundConflictNoGoodLearner {
 			if (impliedBy != null) {
 				currentConflictReason = impliedBy.getReasonLiterals();
 				transientDerived |= impliedBy.fromTransient();
+				if (trackDeps) {
+					deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, ((TrailAssignment) assignment).ownDeps(nextAtom, impliedBy));
+				}
 				impliedBy.bumpActivity();
 			}
 			processedAtoms.add(nextAtom);
@@ -269,6 +280,9 @@ public class GroundConflictNoGoodLearner {
 		int[] learnedLiterals = minimization.literals;
 		// Minimization may have resolved through an enumeration nogood the 1UIP walk never visited.
 		transientDerived |= minimization.transientDerived;
+		if (trackDeps) {
+			deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, minimization.retractionDeps);
+		}
 
 		NoGood learnedNoGood = NoGood.learnt(learnedLiterals);
 		if (LOGGER.isTraceEnabled()) {
@@ -286,7 +300,9 @@ public class GroundConflictNoGoodLearner {
 		if (LOGGER.isTraceEnabled()) {
 			LOGGER.trace("Backjumping decision level: {}", backjumpingDecisionLevel);
 		}
-		return new ConflictAnalysisResult(learnedNoGood, backjumpingDecisionLevel, resolutionAtoms, computeLBD(learnedLiterals), transientDerived);
+		ConflictAnalysisResult result = new ConflictAnalysisResult(learnedNoGood, backjumpingDecisionLevel, resolutionAtoms, computeLBD(learnedLiterals), transientDerived);
+		result.retractionDeps = deps;
+		return result;
 	}
 
 	/**
@@ -298,6 +314,7 @@ public class GroundConflictNoGoodLearner {
 	private static final class MinimizationResult {
 		final int[] literals;
 		final boolean transientDerived;
+		java.util.BitSet retractionDeps;
 
 		MinimizationResult(int[] literals, boolean transientDerived) {
 			this.literals = literals;
@@ -315,6 +332,8 @@ public class GroundConflictNoGoodLearner {
 		// set in a later shot. Tracked here (the 1UIP walk cannot see it: it never visits these lower-level
 		// literals' antecedents).
 		boolean transientDerived = false;
+		final boolean trackDeps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK && assignment instanceof TrailAssignment;
+		java.util.BitSet deps = null;
 		// Do local clause minimization: if an implied literal has all its antecedents seen (i.e., in the clause already), it can be removed.
 		learnedLiteralsLoop:
 		for (Integer resolutionLiteral : resolutionLiterals) {
@@ -326,6 +345,10 @@ public class GroundConflictNoGoodLearner {
 				if (antecedent != null && antecedent.fromTransient()
 						|| assignment instanceof TrailAssignment && ((TrailAssignment) assignment).isTaintedAtLevelZero(atomOf(resolutionLiteral))) {
 					transientDerived = true;
+				}
+				if (trackDeps) {
+					// Dropping a level-0 literal relies on every unit behind its level-0 derivation.
+					deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, ((TrailAssignment) assignment).getDepsAtLevelZero(atomOf(resolutionLiteral)));
 				}
 				continue;
 			}
@@ -345,13 +368,18 @@ public class GroundConflictNoGoodLearner {
 				if (antecedent.fromTransient()) {
 					transientDerived = true;
 				}
+				if (trackDeps) {
+					deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, ((TrailAssignment) assignment).ownDeps(atomOf(resolutionLiteral), antecedent));
+				}
 			}
 		}
 		// Shrink array if we did not copy over all literals from resolutionLiterals.
 		if (i < resolutionLiterals.size()) {
 			learnedLiterals = Arrays.copyOf(learnedLiterals, i);
 		}
-		return new MinimizationResult(learnedLiterals, transientDerived);
+		MinimizationResult result = new MinimizationResult(learnedLiterals, transientDerived);
+		result.retractionDeps = deps;
+		return result;
 	}
 
 	private int computeLBD(int[] literals) {

@@ -42,6 +42,12 @@ public final class WatchedNoGood implements NoGoodInterface, Antecedent {
 	private int head;
 	private final Type type;
 	private boolean isLbdLessOrEqual2;
+	private final java.util.BitSet retractionDeps;
+
+	@Override
+	public java.util.BitSet retractionDeps() {
+		return retractionDeps;
+	}
 
 	WatchedNoGood(NoGood noGood, int a, int b, int alpha) {
 		if (noGood.size() < 3) {
@@ -63,6 +69,7 @@ public final class WatchedNoGood implements NoGoodInterface, Antecedent {
 			swap(1, b);
 		}
 		this.type = noGood.getType();
+		this.retractionDeps = noGood.getRetractionDeps();
 	}
 
 	private void checkPointers(int a, int b, int alpha) {

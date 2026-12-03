@@ -42,6 +42,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -251,6 +252,85 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 	}
 
 	/**
+	 * EXPERIMENT (selective retention): drop only the learned nogoods whose dependency set contains a retracted
+	 * unit atom (all of them unless {@code selective}). The caller has already cleared the whole assignment.
+	 *
+	 * @return {total learned, dependent on a retracted unit}
+	 */
+	@Override
+	public int[] dropLearnedNoGoodsDependingOn(java.util.BitSet retracted, boolean selective) {
+		int total = 0;
+		int dependent = 0;
+		List<WatchedNoGood> deadWatched = new ArrayList<>();
+		for (WatchedNoGood wng : learnedNoGoodDeletion.inspectLearnedNoGoods()) {
+			total++;
+			if (RetractionDeps.intersects(wng.retractionDeps(), retracted)) {
+				dependent++;
+				deadWatched.add(wng);
+			}
+		}
+		List<NoGood> keptBinary = new ArrayList<>();
+		List<NoGood> deadBinary = new ArrayList<>();
+		for (NoGood binary : learnedBinaryNoGoods) {
+			total++;
+			if (RetractionDeps.intersects(binary.getRetractionDeps(), retracted)) {
+				dependent++;
+				deadBinary.add(binary);
+			} else {
+				keptBinary.add(binary);
+			}
+		}
+		List<NoGood> keptUnary = new ArrayList<>();
+		List<NoGood> deadUnary = new ArrayList<>();
+		for (NoGood unary : learnedUnaryNoGoods) {
+			total++;
+			if (RetractionDeps.intersects(unary.getRetractionDeps(), retracted)) {
+				dependent++;
+				deadUnary.add(unary);
+			} else {
+				keptUnary.add(unary);
+			}
+		}
+		if (!selective) {
+			dropAllLearnedNoGoods();
+			return new int[] {total, dependent};
+		}
+		for (WatchedNoGood wng : deadWatched) {
+			removeFromWatches(wng);
+		}
+		learnedNoGoodDeletion.forget(deadWatched);
+		for (NoGood binary : deadBinary) {
+			int lit0 = binary.getLiteral(0);
+			int lit1 = binary.getLiteral(1);
+			binaryWatches[lit0].removeOrdinaryNoGood(lit1);
+			binaryWatches[lit1].removeOrdinaryNoGood(lit0);
+			counter.remove(binary);
+		}
+		learnedBinaryNoGoods.clear();
+		learnedBinaryNoGoods.addAll(keptBinary);
+		for (NoGood unary : deadUnary) {
+			counter.remove(unary);
+		}
+		learnedUnaryNoGoods.clear();
+		learnedUnaryNoGoods.addAll(keptUnary);
+		return new int[] {total, dependent};
+	}
+
+	@Override
+	public int[] countTransientAndLearned() {
+		return new int[] {enumerationWatchedNoGoods.size() + enumerationBinaryNoGoods.size() + enumerationUnaryNoGoods.size(),
+				learnedNoGoodDeletion.inspectLearnedNoGoods().size() + learnedBinaryNoGoods.size() + learnedUnaryNoGoods.size()};
+	}
+
+	/** EXPERIMENT: re-force the kept learned unit nogoods at level 0 after the trail was cleared. */
+	@Override
+	public void reassertLearnedUnits() {
+		for (NoGood unit : new ArrayList<>(learnedUnaryNoGoods)) {
+			addUnary(unit);
+		}
+	}
+
+	/**
 	 * Re-assert the given unit (size-1) nogoods at decision level 0. Used by the in-place retraction path
 	 * after {@link WritableAssignment#clear()} to re-force the surviving facts, which re-triggers
 	 * propagation of their structural consequences.
@@ -282,6 +362,56 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 			counter.remove(unary);
 		}
 		enumerationUnaryNoGoods.clear();
+	}
+
+	/**
+	 * EXPERIMENT (constraint retraction): detach static headless nogoods (a retracted constraint's instances)
+	 * from the watch lists. Unary ones only need their counter entry dropped: the retraction path clears the
+	 * whole assignment and re-asserts the surviving units, so an un-recorded unit simply is not re-forced.
+	 */
+	@Override
+	public void removeStaticNoGoods(Collection<NoGood> noGoods) {
+		for (NoGood ng : noGoods) {
+			if (ng.hasHead()) {
+				continue;	// not a constraint nogood; leave headed nogoods alone
+			}
+			if (ng.isUnary()) {
+				counter.remove(ng);
+			} else if (ng.isBinary()) {
+				int lit0 = ng.getLiteral(0);
+				int lit1 = ng.getLiteral(1);
+				binaryWatches[lit0].removeOrdinaryNoGood(lit1);
+				binaryWatches[lit1].removeOrdinaryNoGood(lit0);
+				counter.remove(ng);
+			} else {
+				int[] wanted = new int[ng.size()];
+				for (int i = 0; i < ng.size(); i++) {
+					wanted[i] = ng.getLiteral(i);
+				}
+				java.util.Arrays.sort(wanted);
+				WatchedNoGood found = null;
+				outer:
+				for (int i = 0; i < ng.size(); i++) {
+					for (WatchedNoGood wng : watches(ng.getLiteral(i))) {
+						if (wng.size() != ng.size() || wng.getType() != ng.getType()) {
+							continue;
+						}
+						int[] have = new int[wng.size()];
+						for (int j = 0; j < wng.size(); j++) {
+							have[j] = wng.getLiteral(j);
+						}
+						java.util.Arrays.sort(have);
+						if (java.util.Arrays.equals(have, wanted)) {
+							found = wng;
+							break outer;
+						}
+					}
+				}
+				if (found != null) {
+					removeFromWatches(found);
+				}
+			}
+		}
 	}
 
 	void removeFromWatches(WatchedNoGood toRemove) {
@@ -833,6 +963,8 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		// BinaryAntecedent can report whether it stems from an enumeration nogood (needed by conflict analysis
 		// to detect enumeration-derived learned nogoods). Enumeration (and learned) nogoods are always headless.
 		private final Set<Integer> enumerationOtherLiterals = new HashSet<>();
+		// EXPERIMENT (selective retention): other-side literal -> dependency set of a learned binary nogood.
+		private final java.util.Map<Integer, java.util.BitSet> learnedOtherDeps = new java.util.HashMap<>();
 
 		private BinaryWatchList(int forLiteral) {
 			this.forLiteral = forLiteral;
@@ -882,6 +1014,7 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 					noGoodsWithoutHeadSize--;
 					noGoodsWithoutHead[noGoodsWithoutHeadSize] = 0;
 					enumerationOtherLiterals.remove(otherLiteral);
+					learnedOtherDeps.remove(otherLiteral);
 					return true;
 				}
 			}
@@ -896,6 +1029,9 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 			noGoodsWithoutHead[noGoodsWithoutHeadSize++] = otherLiteral;
 			if (noGood.getType() == Type.TRANSIENT) {
 				enumerationOtherLiterals.add(otherLiteral);
+			}
+			if (noGood.getRetractionDeps() != null) {
+				learnedOtherDeps.merge(otherLiteral, noGood.getRetractionDeps(), RetractionDeps::union);
 			}
 			// Assign otherLiteral if the newly added NoGood is unit.
 			ThriceTruth literalTruth = assignment.getTruth(atomOf(forLiteral));
@@ -952,17 +1088,26 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 			// flag is correct in either case (worst case an over-approximation, which stays sound).
 			boolean fromTransient = enumerationOtherLiterals.contains(impliedLiteral)
 					|| enumerationOtherLiterals.contains(negateLiteral(impliedLiteral));
-			return new BinaryAntecedent(impliedLiteral, forLiteral, fromTransient);
+			java.util.BitSet deps = learnedOtherDeps.isEmpty() ? null
+					: RetractionDeps.union(learnedOtherDeps.get(impliedLiteral), learnedOtherDeps.get(negateLiteral(impliedLiteral)));
+			return new BinaryAntecedent(impliedLiteral, forLiteral, fromTransient, deps);
 		}
 
 		private class BinaryAntecedent implements Antecedent {
 			private final int[] literals = new int[2];
 			private final boolean fromTransient;
+			private final java.util.BitSet retractionDeps;
 
-			BinaryAntecedent(int lit1, int lit2, boolean fromTransient) {
+			BinaryAntecedent(int lit1, int lit2, boolean fromTransient, java.util.BitSet retractionDeps) {
 				literals[0] = lit1;
 				literals[1] = lit2;
 				this.fromTransient = fromTransient;
+				this.retractionDeps = retractionDeps;
+			}
+
+			@Override
+			public java.util.BitSet retractionDeps() {
+				return retractionDeps;
 			}
 
 			@Override

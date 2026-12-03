@@ -50,6 +50,13 @@ class LearnedNoGoodDeletion {
 		return Collections.unmodifiableList(learnedNoGoods);
 	}
 
+	/** EXPERIMENT (selective retention): stop tracking nogoods the store already detached. */
+	void forget(java.util.Collection<WatchedNoGood> removed) {
+		if (!removed.isEmpty()) {
+			learnedNoGoods.removeAll(new java.util.HashSet<>(removed));
+		}
+	}
+
 	void recordLearnedNoGood(WatchedNoGood learnedWatchedNoGood) {
 		learnedNoGoods.add(learnedWatchedNoGood);
 	}

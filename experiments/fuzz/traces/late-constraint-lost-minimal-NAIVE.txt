@@ -1,0 +1,10 @@
+ADD a :- not na.
+ADD na :- not a.
+ADD b :- a.
+ADD c :- a.
+ADD :- f, b, c.
+ADD f.
+SOLVE
+ADD :- a.
+DEL f.
+SOLVEALL
