@@ -14,7 +14,7 @@ if [[ " $STAGE " == *" a "* ]]; then
         for s in $SEEDS; do
             if (( s % 2 == 0 )); then order="alpha-mss alpha-nsonly"; else order="alpha-nsonly alpha-mss"; fi
             for c in $order; do
-                run "colnl-V$V-E$e-s$s-$c" bash "$W/run-coloring-nl.sh" "$c" "$V" "$e" "$SHOTS" "$CAP" "$s"
+                run "colnl-V$V-E$e-s$s-$c" bash "$W/run-coloring-rotate.sh" "$c" "$V" "$e" "$SHOTS" "$CAP" "$s"
             done
         done
     done

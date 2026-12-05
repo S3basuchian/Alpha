@@ -1,0 +1,32 @@
+# THE benchmark matrix: one line per domain, listing the configurations run on it. Each configuration runs on
+# every row of <domain>.sizes (x NUM_SAMPLES seeds), unless it carries a row filter  config@<col>=<value>
+# (1-based column of the .sizes row). setup.sh renders one copperbench job per (domain, filter) group.
+#
+# Macros:
+#   LADDER = alpha-nsonly alpha-dropall alpha-selective alpha-completion alpha-mss
+#            the retention ladder (alpha.session.retention none | dropall | selective | completion | closedworld);
+#            alpha-mss is AlphaInc as published (closedworld, the default)
+#   ALPHA  = alpha-rebuilt LADDER          (alpha-rebuilt: a fresh Alpha per shot)
+#   CLINGO = clingo-rebuilt clingo-mss     (fresh clingo per shot / one multi-shot Control)
+#   OTHERS = dlv2-rebuilt idlv2 proasp     (DLV2 2.1.2 fresh per shot / Incremental-DLV2 / ProASP, one compile)
+#
+# Domain-specific encodings and gaps (every other cell runs):
+#   groundexp  proasp runs only the maxAS=1 rows (column 3): its generated solver prints one model.
+#              proasp-selforbid = ProASP with the equivalent forbid constraint over sel/1 (the paper's p/6 form
+#              blows up its compiled propagator from dom 20 on).
+#   gardener   clingo-mss-step-act = clingo multi-shot with the step-wise (shot-indexed) encoding.
+#   Incremental-DLV2 and ProASP cannot change the program after the first run (ProASP: without a recompile):
+#   constraints added per shot (groundexp forbids, coloring's constrain edit, hamilton's forbidden cycles) are
+#   given to them as data for one fixed equivalent constraint; Incremental-DLV2 retracts by re-supplying the
+#   facts that can disappear as per-run input.
+#
+# domain          configurations
+groundexp         ALPHA CLINGO dlv2-rebuilt idlv2 proasp@3=1 proasp-selforbid@3=1
+cutedge           ALPHA CLINGO OTHERS
+reach             ALPHA CLINGO OTHERS
+coloring          ALPHA CLINGO OTHERS
+coloring-grow     ALPHA CLINGO OTHERS
+coloring-rotate   ALPHA CLINGO OTHERS
+gardener          ALPHA CLINGO clingo-mss-step-act OTHERS
+hamilton          ALPHA CLINGO OTHERS
+queens            ALPHA CLINGO OTHERS

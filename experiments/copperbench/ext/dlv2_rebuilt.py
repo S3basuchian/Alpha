@@ -7,7 +7,10 @@ Usage (DLV2 binary from $DLV2, default `dlv2` on PATH):
   dlv2_rebuilt.py groundexp <encoding.lp> <dom.lp> <shots> <maxAS>
   dlv2_rebuilt.py cutedge   <encoding.lp> <edges.lp> <shots>
   dlv2_rebuilt.py reach     <encoding.lp> <edges.lp> <shots>          (base + 1 edge/shot, shots+1 solves)
-  dlv2_rebuilt.py coloring  <dumpDir>                                  (shot-NNN.lp dumps of the Alpha driver)
+  dlv2_rebuilt.py coloring  <dumpDir>                                  (shot-NNN.lp dumps of the Alpha driver;
+                                                                        any stream: mix, grow, rotate)
+  dlv2_rebuilt.py hamilton  <encoding.lp> <instance.lp> <maxShots>     (cycle enumeration by rejection, until UNSAT)
+  dlv2_rebuilt.py queens    <shotDir>                                  (examples/queens/gen_queens.py output)
   dlv2_rebuilt.py gardener  <W> <h> <frogs> <shots> <seed> <spec> [trajectory]
 
 Env: EXT_SHOT_TIMEOUT (s, default 1800), EXT_MEM_CAP_MB (default 62000), EXT_TMPDIR.
@@ -27,6 +30,7 @@ ATOM_RE = {
     "sel": re.compile(r"\bsel\((\w+)\)"),
     "delete": re.compile(r"\bdelete\((\d+),(\d+)\)"),
     "move": re.compile(r"\bmove\((\d+),(\d+)\)"),
+    "in": re.compile(r"\bin\((\d+),(\d+)\)"),
 }
 
 
@@ -167,6 +171,51 @@ def bench_gardener(w, h, nf, shots, seed, spec, traj_path=None):
     xc.emit_total("dlv2 rebuilt", total, done, shots, run.peak)
 
 
+def bench_hamilton(enc_path, inst_path, max_shots):
+    """Hamiltonian-cycle enumeration by rejection: each shot forbids the cycle found by the previous one with a
+    ground constraint (the encoding Alpha and clingo run), until the program is UNSAT."""
+    base = open(enc_path).read() + "\n" + open(inst_path).read()
+    run, cons, total, done, answers, finished = Runner(), "", 0.0, 0, 0, False
+    for k in range(1, max_shots + 1):
+        secs, st, models = run.solve(base + "\n" + cons, 1, "in/2")
+        xc.emit_shot(k, secs, st)
+        if st not in ("SAT", "UNSAT"):
+            break
+        total += secs
+        done += 1
+        if st == "UNSAT":
+            finished = True
+            break
+        answers += 1
+        lits = sorted(f"in({a},{b})" for a, b in ATOM_RE["in"].findall(models[0]))
+        cons += ":- " + ", ".join(lits) + ".\n"
+    print(f"RESULT_ANSWERS={answers}")
+    print(f"RESULT_FINISHED={1 if finished else 0}")
+    xc.emit_total("dlv2 rebuilt", total, done, done if finished else max_shots, run.peak)
+
+
+def queens_shots(shot_dir):
+    """(base rules, [per-shot added facts]) of a gen_queens.py directory."""
+    files = sorted(glob(os.path.join(shot_dir, "shot-*.add.lp")), key=lambda f: int(re.findall(r"shot-(\d+)", f)[-1]))
+    if not files:
+        xc.die(f"no shot-*.add.lp in {shot_dir}")
+    return open(os.path.join(shot_dir, "base.lp")).read(), [open(f).read() for f in files]
+
+
+def bench_queens(shot_dir):
+    base, adds = queens_shots(shot_dir)
+    run, prog, total, done = Runner(), base, 0.0, 0
+    for k, add in enumerate(adds, 1):
+        prog += add
+        secs, st, _ = run.solve(prog, 1, "queen/2")
+        xc.emit_shot(k, secs, st)
+        if st not in ("SAT", "UNSAT"):
+            break
+        total += secs
+        done += 1
+    xc.emit_total("dlv2 rebuilt", total, done, len(adds), run.peak)
+
+
 def main():
     if len(sys.argv) < 3:
         xc.die(__doc__)
@@ -179,6 +228,10 @@ def main():
         bench_reach(a[0], a[1], int(a[2]))
     elif b == "coloring":
         bench_coloring(a[0])
+    elif b == "hamilton":
+        bench_hamilton(a[0], a[1], int(a[2]))
+    elif b == "queens":
+        bench_queens(a[0])
     elif b == "gardener":
         bench_gardener(int(a[0]), int(a[1]), int(a[2]), int(a[3]), int(a[4]), a[5], a[6] if len(a) > 6 else None)
     else:

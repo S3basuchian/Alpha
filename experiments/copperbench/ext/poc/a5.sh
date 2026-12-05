@@ -7,10 +7,10 @@ S=42
 # AlphaInc, Alpha rebuilt and clingo MSS at maxAS=1 for reference.
 for d in 12 20 500 1000; do
     for c in proasp-selforbid proasp alpha-mss alpha-rebuilt; do
-        run "a5-ge$d-$c" timeout 3600 bash "$W/run-groundexp-1as.sh" "$c" "$d" 10 $S
+        run "a5-ge$d-$c" timeout 3600 bash "$W/run-groundexp.sh" "$c" "$d" 10 1 $S
     done
 done
-run "a5-ge12-clingo-mss" timeout 1800 bash "$W/run-groundexp-1as.sh" clingo-mss 12 10 $S
+run "a5-ge12-clingo-mss" timeout 1800 bash "$W/run-groundexp.sh" clingo-mss 12 10 1 $S
 # Coloring add-only 1000/4000, 20 shots
 run "a5-colgrow-proasp" timeout 3600 bash "$W/run-coloring-grow.sh" proasp 1000 4000 20 $S
 # Cutedge 100/30: hybrid, plus the split diagnostic of rebuttal section 8e

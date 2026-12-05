@@ -1,9 +1,0 @@
-# ext: external systems on ground explosion, maxAS=2 — "<domSize> <shots>". The instance is fixed (seed =
-# timing repetition only); DLV2/Incremental-DLV2 hit the grounding wall from dom ~16-18 on, so the big
-# domains are only there to document "does not finish shot 1" (each costs one full 1800 s timeout per seed).
-8 10
-12 10
-16 10
-20 10
-500 10
-1000 10

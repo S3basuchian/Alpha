@@ -20,7 +20,9 @@ Usage (binary command from $IDLV2_CMD, default "incremental-dlv2"; e.g. ext/idlv
   idlv2_driver.py groundexp <encoding.lp> <dom.lp> <shots> <maxAS>
   idlv2_driver.py cutedge   <encoding.lp> <edges.lp> <shots>
   idlv2_driver.py reach     <encoding.lp> <edges.lp> <shots>          (base + 1 edge/shot, shots+1 runs)
-  idlv2_driver.py coloring  <dumpDir>                                  (add-only dumps, rotation=grow)
+  idlv2_driver.py coloring  <dumpDir>                                  (Alpha's per-shot dumps, any stream)
+  idlv2_driver.py hamilton  <encoding.lp> <instance.lp> <maxShots>     (cycle enumeration by rejection)
+  idlv2_driver.py queens    <shotDir>                                  (examples/queens/gen_queens.py output)
   idlv2_driver.py gardener  <W> <h> <frogs> <shots> <seed> <spec> [trajectory]
 Env: EXT_SHOT_TIMEOUT (default 1800), EXT_TMPDIR (must be visible to the binary, e.g. a mounted dir).
 """
@@ -45,6 +47,7 @@ ATOM_RE = {
     "sel": re.compile(r"\bsel\((\w+)\)"),
     "delete": re.compile(r"\bdelete\((\d+),(\d+)\)"),
     "move": re.compile(r"\bmove\((\d+),(\d+)\)"),
+    "in": re.compile(r"\bin\((\d+),(\d+)\)"),
 }
 
 
@@ -251,24 +254,106 @@ def bench_reach(enc_path, edges_path, shots):
     finish(s, done, shots + 1)
 
 
-def bench_coloring(dump_dir):
+UNIT_CONSTRAINT = re.compile(r"^:-\s*(\w+)\(([^()]*)\)\s*\.$")
+
+
+def dump_stream(dump_dir):
+    """Read Alpha's per-shot program dumps (shot-*.lp, full programs) as (base rules, [(facts, unit-constraint
+    facts)]). Rules are fixed after the first run, so the unit constraints a later shot adds (coloring's
+    constrain edit, ':- c3(17).') become DATA for one fixed constraint per predicate: fact nogood_c3(17) and
+    rule ':- nogood_c3(X), c3(X).'. Any other rule a later shot adds is not expressible and stops the run."""
     files = sorted(glob(os.path.join(dump_dir, "shot-*.lp")))
     if not files:
         xc.die(f"no shot-*.lp dumps in {dump_dir}")
-    s = IDLV(1)
-    prev = set()
-    done = 0
-    for k, f in enumerate(files, 1):
+    base_rules, shots, preds = None, [], set()
+    for f in files:
         rules, facts = strip_facts(open(f).read())
-        cur = set(facts.split("\n")) - {""}
-        if k == 1:
-            s.load(rules)
-        elif prev - cur:
-            xc.die("coloring dump removes facts: only the add-only (grow) rotation is supported")
-        s.load("\n".join(sorted(cur - prev)) + "\n", background=True)
-        prev = cur
+        plain, units = [], set()
+        for r in rules.splitlines():
+            m = UNIT_CONSTRAINT.match(r.strip())
+            if m and "," not in m.group(2):
+                units.add(f"nogood_{m.group(1)}({m.group(2)}).")
+                preds.add(m.group(1))
+            elif r.strip():
+                plain.append(r.strip())
+        if base_rules is None:
+            base_rules = plain
+        elif plain != base_rules:
+            xc.die(f"{os.path.basename(f)} changes a rule other than a unit constraint: not expressible here")
+        shots.append((set(facts.split("\n")) - {""}, units))
+    rules = "\n".join(base_rules) + "\n" + "".join(f":- nogood_{p}(X), {p}(X).\n" for p in sorted(preds))
+    return rules, shots, files
+
+
+def bench_coloring(dump_dir):
+    """Any coloring stream (mix, grow, rotate) from the dumps. A fact that is never retracted later is loaded
+    once as background; a fact that is retracted at some shot is re-supplied as per-run input in every shot
+    where it holds (the system's way of expressing retraction, as for Cutedge). Unit constraints: dump_stream."""
+    rules, shots, files = dump_stream(dump_dir)
+    volatile = set()
+    for i in range(1, len(shots)):
+        volatile |= shots[i - 1][0] - shots[i][0]
+    print(f"  {len(volatile)} facts are retracted at some shot (per-run input), "
+          f"{sum(len(u) for _, u in shots[-1:])} unit constraints by the last shot", flush=True)
+    s = IDLV(1)
+    s.load(rules)
+    loaded = set()
+    done = 0
+    for k, ((facts, units), f) in enumerate(zip(shots, files), 1):
+        new_bg = sorted((facts - volatile - loaded) | (units - loaded))
+        if new_bg:
+            s.load("\n".join(new_bg) + "\n", background=True)
+            loaded |= set(new_bg)
+        # Always load a per-run file: a run without one (once every retractable fact is gone) never returns.
+        cur_vol = sorted(facts & volatile) or ["idlv2_perrun_placeholder."]
+        s.load("\n".join(cur_vol) + "\n")
         st, stats, _ = s.run()
         shot_line(k, st, stats, os.path.basename(f))
+        if stats is None:
+            break
+        done += 1
+    finish(s, done, len(files))
+
+
+def bench_hamilton(enc_path, inst_path, max_shots):
+    """Hamiltonian-cycle enumeration by rejection. Rules are fixed after the first run, so the forbidden cycles
+    are DATA for one fixed constraint: cycle K is forb(K) + its edges fe(K,X,Y), and
+        differs(K) :- fe(K,X,Y), not in(X,Y).      :- forb(K), not differs(K).
+    which is equivalent to the ground constraint ':- in(e1), ..., in(en).' the other systems add per cycle."""
+    rules, facts = strip_facts(open(enc_path).read())
+    s = IDLV(1)
+    s.load(rules + "differs(K) :- fe(K,X,Y), not in(X,Y).\n:- forb(K), not differs(K).\n")
+    s.load(facts + open(inst_path).read(), background=True)
+    done, answers, finished = 0, 0, False
+    for k in range(1, max_shots + 1):
+        st, stats, models = s.run()
+        shot_line(k, st, stats)
+        if stats is None:
+            break
+        done += 1
+        if st == "UNSAT":
+            finished = True
+            break
+        answers += 1
+        cyc = ATOM_RE["in"].findall(models[0])
+        s.load(f"forb({k}).\n" + "".join(f"fe({k},{a},{b}).\n" for a, b in cyc), background=True)
+    print(f"RESULT_ANSWERS={answers}")
+    print(f"RESULT_FINISHED={1 if finished else 0}")
+    finish(s, done, done if finished else max_shots)
+
+
+def bench_queens(shot_dir):
+    """Incremental n-Queens: the rules of base.lp once, each shot's new board facts as background."""
+    files = sorted(glob(os.path.join(shot_dir, "shot-*.add.lp")), key=lambda f: int(re.findall(r"shot-(\d+)", f)[-1]))
+    if not files:
+        xc.die(f"no shot-*.add.lp in {shot_dir}")
+    s = IDLV(1)
+    s.load(open(os.path.join(shot_dir, "base.lp")).read())
+    done = 0
+    for k, f in enumerate(files, 1):
+        s.load(open(f).read(), background=True)
+        st, stats, _ = s.run()
+        shot_line(k, st, stats)
         if stats is None:
             break
         done += 1
@@ -318,6 +403,10 @@ def main():
         bench_reach(a[0], a[1], int(a[2]))
     elif b == "coloring":
         bench_coloring(a[0])
+    elif b == "hamilton":
+        bench_hamilton(a[0], a[1], int(a[2]))
+    elif b == "queens":
+        bench_queens(a[0])
     elif b == "gardener":
         bench_gardener(int(a[0]), int(a[1]), int(a[2]), int(a[3]), int(a[4]), a[5], a[6] if len(a) > 6 else None)
     else:

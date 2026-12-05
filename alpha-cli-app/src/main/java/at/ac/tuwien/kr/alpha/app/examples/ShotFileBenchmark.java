@@ -39,9 +39,7 @@ public final class ShotFileBenchmark {
 		dog.start();
 
 		String base = Files.readString(dir.resolve("base.lp"));
-		at.ac.tuwien.kr.alpha.api.config.SystemConfig cfg = new at.ac.tuwien.kr.alpha.api.config.SystemConfig();
-		cfg.setDisableJustificationSearch(Boolean.getBoolean("bench.dj"));
-		Alpha alpha = new AlphaImpl(cfg);
+		Alpha alpha = new AlphaImpl();
 		alpha.solve(alpha.readProgramString("p(1). q(X) :- p(X).")).count();
 		AlphaSession session = alpha.newSession();
 		session.add(base);

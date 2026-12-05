@@ -221,38 +221,36 @@ python3 examples/gardener/gardener_clingo.py batch 100 6 2 20 42 /tmp/gardener.s
 
 ### Running the whole suite with copperbench (automated, SLURM)
 
-The [`experiments/copperbench/`](experiments/copperbench/) harness reproduces the paper tables across all
-six benchmarks × four configs × a seed grid, on a SLURM cluster. Per benchmark it reads three committed
-inputs — `<bench>.sizes` (the size grid), `<bench>.configs` (the four configs) and `<bench>.json.in`
-(the copperbench template) — and generates the rest.
+The [`experiments/copperbench/`](experiments/copperbench/) harness runs one benchmark matrix on a SLURM cluster:
+every domain (groundexp, cutedge, reach, coloring, coloring-grow, coloring-rotate, gardener, hamilton, queens) with
+every configuration (Alpha rebuilt, the AlphaInc learned-nogood retention ladder, clingo rebuilt / multi-shot, DLV2,
+Incremental-DLV2, ProASP) over a seed grid. Its committed inputs are the
+[`matrix`](experiments/copperbench/matrix) (domain → configurations), one `<domain>.sizes` per domain (the size rows),
+`job.json.in` (the copperbench template) and one wrapper `wrappers/run-<domain>.sh` per domain.
 
 **Extra prerequisites:** [`copperbench`](https://github.com/nrother/copperbench), plus `runsolver` and
-`clearcache` on the cluster (defaults `/opt/runsolver`, `/opt/clearcache`).
+`clearcache` on the cluster (defaults `/opt/runsolver`, `/opt/clearcache`), clingo with its Python module, and the
+external systems under `experiments/copperbench/ext/vendor` (DLV2, Incremental-DLV2, ProASP built with `make`).
 
 ```bash
-# 1. Set up: build the dist, expand <bench>.sizes × seeds into <bench>.instances, pre-generate every
-#    seeded input file deterministically, and render <bench>.json from <bench>.json.in.
-#    Knobs: PARTITION (SLURM partition), BASE_SEED (default 42), NUM_SAMPLES (default 10).
-PARTITION=<your-partition> BASE_SEED=42 NUM_SAMPLES=10 bash experiments/copperbench/setup.sh
+# Everything: build, generate the instances, render one copperbench job per matrix group, smoke-test on a compute
+# node, submit. Knobs: DOMAINS (subset), PARTITION, BASE_SEED (default 42), NUM_SAMPLES (default 10), FRESH=1.
+RUN_DIR=$HOME/run-1 SMOKE=1 bash experiments/copperbench/run.sh
 
-# 2. Submit each benchmark to the cluster.
-for b in groundexp cutedge reach coloring coloring-grow gardener; do
-    copperbench experiments/copperbench/$b.json
-    ( cd "$b" && bash submit_all.sh )
-done
+# Only inspect what would be submitted (runs per job, configurations):
+bash experiments/copperbench/setup.sh
 
-# 3. After all jobs finish, aggregate the results.
-python3 experiments/copperbench/postprocess/collect.py groundexp cutedge reach coloring coloring-grow gardener
+# After all jobs finish:
+python3 experiments/copperbench/postprocess/collect.py --results-dir $HOME/run-1 --summary
 ```
 
 `collect.py` walks the per-run `stdout.log` files, reads the canonical `RESULT_SECONDS=<float>` each wrapper
-prints (classifying missing results as Timeout vs. Memout from the runsolver log), takes the median over a
-sample's repeats and the mean over each size's seeds, and writes `results_long.csv`, `results_wide.csv` and
-`tables.tex` (paper-shape LaTeX; needs `booktabs` + `multirow`).
+prints (classifying missing results as Timeout, Memout or Unfinished), takes the median over a sample's repeats and
+the mean over each size's seeds, and writes `results_long.csv`, `results_wide.csv`, `results_summary.csv` and
+`tables.tex` (per domain a main, a retention-ladder and a systems table; needs `booktabs`).
 
-To change the size grid, edit `experiments/copperbench/<bench>.sizes`; to change how many seeds per size,
-set `NUM_SAMPLES`/`BASE_SEED`. [`experiments/copperbench/run-all.sh`](experiments/copperbench/run-all.sh)
-wraps steps 1–2 into a single command.
+To change a domain's sizes, edit `experiments/copperbench/<domain>.sizes`; to change which configurations run where,
+edit the `matrix`; to change how many seeds per size, set `NUM_SAMPLES`/`BASE_SEED`.
 
 ## Suggested Reading
 

@@ -14,7 +14,7 @@ LIB="$REPO_ROOT/alpha-cli-app/build/install/alpha-cli-app/lib/*"
 PKG="at.ac.tuwien.kr.alpha.app.examples"
 export JVM_XMX="${JVM_XMX:-16g}"
 JAVA="java -XX:MaxRAM=30000M -Xmx$JVM_XMX"
-NSONLY="-Dalpha.session.dropLearnedEveryShot=true"
+NSONLY="-Dalpha.session.retention=none"
 # laptop: native arm64 DLV2, x86 binaries in the amd64 container
 export DLV2="${DLV2:-$EXT/vendor/dlv2/dlv-2.1.2-arm64}"
 export IDLV2_CMD="${IDLV2_CMD:-bash $EXT/idlv2-docker.sh}"

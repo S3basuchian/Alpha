@@ -3,7 +3,10 @@
 #
 # Each wrapper is invoked by copperbench as:
 #     bash <abs>/run-<benchmark>.sh <config-token> <instance-params...>
-# where <config-token> is one of: alpha-mss | alpha-rebuilt | clingo-rebuilt | clingo-mss
+# where <config-token> is any configuration of the matrix (experiments/copperbench/matrix):
+#   alpha-rebuilt, the retention ladder alpha-nsonly | alpha-dropall | alpha-selective | alpha-completion | alpha-mss,
+#   clingo-rebuilt, clingo-mss, dlv2-rebuilt, idlv2, proasp, and the encodings proasp-selforbid (groundexp) and
+#   clingo-mss-step-act (gardener). A wrapper given a configuration it cannot run exits 3 (UNSUPPORTED).
 #
 # The wrapper runs exactly ONE solver configuration for ONE instance and prints the
 # solver's own "overall runtime" (summed over shots, matching the paper methodology,
@@ -41,18 +44,18 @@ MAIN_PKG="at.ac.tuwien.kr.alpha.app.examples"
 # never has to depend on copperbench's run-directory naming. Uses the wrapper's $CONFIG.
 announce() { echo "RESULT_BENCH=$1"; echo "RESULT_CONFIG=${CONFIG_LABEL:-${CONFIG:-?}}"; echo "RESULT_INSTANCE=$2"; }
 
-# alpha-plain = the session WITHOUT previous-answer-set guidance and restarts (both are on by default since
-# 2026-12): it runs exactly like alpha-mss with the two features switched off, and is reported as alpha-plain.
-PLAIN_FLAG="-Dalpha.session.modelGuidance=off -Dalpha.solver.restartUnit=0"
 resolve_config() {
     CONFIG_LABEL="$CONFIG"
     case "$CONFIG" in
-        alpha-plain)       CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS $PLAIN_FLAG" ;;
-        # Retention ablations (default: all learned nogoods are dropped at a retraction, completion nogoods and
-        # what was learned through them are discarded at every shot):
-        #   alpha-selective    drop only the learned nogoods that depend on a retracted fact
-        #   alpha-closedworld  as selective, and keep completion nogoods (and their resolvents) under their condition
+        # Retention ladder (alpha.session.retention; alpha-mss = the default, closedworld):
+        #   alpha-nsonly      none        every learned nogood dropped at every shot (N_s only)
+        #   alpha-dropall     dropall     learned nogoods kept across add-only shots, all dropped at a retraction
+        #   alpha-selective   selective   at a retraction drop only those that depend on a retracted fact
+        #   alpha-completion  completion  + keep completion nogoods (and what was learned through them) under their condition
+        #   alpha-closedworld closedworld + keep foundedness nogoods likewise (== alpha-mss)
+        alpha-dropall)     CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS -Dalpha.session.retention=dropall" ;;
         alpha-selective)   CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS -Dalpha.session.retention=selective" ;;
+        alpha-completion)  CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS -Dalpha.session.retention=completion" ;;
         alpha-closedworld) CONFIG="alpha-mss"; JVM_OPTS="$JVM_OPTS -Dalpha.session.retention=closedworld" ;;
     esac
 }
@@ -83,15 +86,13 @@ die_unsupported() {
 }
 
 # ---------------------------------------------------------------------------------------------------
-# Extension configs (IJCAI resubmission). None of this is used by the four original configs
-# (alpha-mss | alpha-rebuilt | clingo-rebuilt | clingo-mss); their code paths are unchanged.
-#   alpha-nsonly   AlphaInc with -Dalpha.session.dropLearnedEveryShot=true (N_s only, N_l dropped)
+# The other systems:
 #   dlv2-rebuilt   fresh DLV2 2.1.2 process per shot          (ext/dlv2_rebuilt.py)
 #   idlv2          one long-lived Incremental-DLV2 process     (ext/idlv2_driver.py)
 #   proasp         ProASP compiled solver, one process/shot    (ext/proasp_bench.py)
 # ---------------------------------------------------------------------------------------------------
 EXT="$REPO_ROOT/experiments/copperbench/ext"
-NSONLY_FLAG="-Dalpha.session.dropLearnedEveryShot=true"
+NSONLY_FLAG="-Dalpha.session.retention=none"
 # External binaries; override per cluster. Defaults: the vendored copies (see paper/ijcai-server-runbook.md).
 export DLV2="${DLV2:-$EXT/vendor/dlv2/dlv-2.1.2-linux-x86_64}"
 export IDLV2_CMD="${IDLV2_CMD:-$EXT/vendor/FullIncr-LPNMR-Results/bin/incremental-dlv2}"
@@ -118,4 +119,34 @@ run_ext() {
     elif [[ -n "$done" ]]; then
         echo "RESULT_UNFINISHED=1"
     fi
+}
+
+# coloring_dump <rotation> <V> <E> <SHOTS> <SEED> [capSec] — run the Alpha coloring driver once (output hidden) to
+# write each shot's full program to a fresh dump dir; sets DUMP. Every non-Alpha configuration of the three
+# coloring domains replays these dumps, so all systems solve the identical sequence of programs.
+DUMP=""
+coloring_dump() {
+    local rot="$1"; shift
+    DUMP="$(mktemp -d "$EXT_TMPDIR/dump.XXXXXX")"
+    JVM_EXTRA="-Dcoloring.rotation=$rot -DclingoDumpDir=$DUMP" run_java IncrementalColoringBenchmark "$@" >/dev/null
+    [[ -n "$(ls "$DUMP")" ]] || { echo "no program dump produced" >&2; exit 1; }
+}
+
+# on_dumps <proasp-program-dir> — run the (non-Alpha) $CONFIG on the dumps in $DUMP and emit its result.
+on_dumps() {
+    local prog="$1" log secs
+    log="$(mktemp)"
+    case "$CONFIG" in
+      clingo-rebuilt)
+        "$PYTHON" "$EXAMPLES/coloring/clingo-coloring.py" "$DUMP" 2>&1 | tee "$log"
+        secs="$(grab_seconds 'total clingo rebuilt time:' "$log")"; [[ -n "$secs" ]] && emit "$secs" ;;
+      clingo-mss)
+        "$PYTHON" "$EXAMPLES/coloring/clingo-coloring-mss.py" "$DUMP" 2>&1 | tee "$log"
+        secs="$(grab_seconds 'total clingo MSS wall time \(incl. base setup\):' "$log")"; [[ -n "$secs" ]] && emit "$secs" ;;
+      dlv2-rebuilt) run_ext "$log" "$PYTHON" "$EXT/dlv2_rebuilt.py" coloring "$DUMP" ;;
+      idlv2)        run_ext "$log" "$PYTHON" "$EXT/idlv2_driver.py" coloring "$DUMP" ;;
+      proasp)       run_ext "$log" $PROASP_RUNNER coloring "$prog" "$DUMP" ;;
+      *) rm -f "$log"; die_unsupported "config $CONFIG" ;;
+    esac
+    rm -rf "$log" "$DUMP"
 }

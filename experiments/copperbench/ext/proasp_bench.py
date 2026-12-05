@@ -14,7 +14,10 @@ Program dirs (to_compile.asp = compiled into propagators, to_ground.asp = ground
 
 Usage:
   proasp_bench.py groundexp <progdir> <dom.lp> <shots>
-  proasp_bench.py coloring  <progdir> <dumpDir>
+  proasp_bench.py coloring  <progdir> <dumpDir>                       (coloring-forbid for the mixed stream)
+  proasp_bench.py reach     <progdir> <encoding.lp> <edges.lp> <shots>
+  proasp_bench.py hamilton  <progdir> <instance.lp> <maxShots>
+  proasp_bench.py queens    <progdir> <shotDir>
   proasp_bench.py cutedge   <progdir> <edges.lp> <shots>
   proasp_bench.py once      <progdir> <facts.lp>                       (single solve, e.g. split diagnostics)
   proasp_bench.py gardener  <progdir> <W> <h> <frogs> <shots> <seed> <spec> [trajectory]
@@ -110,16 +113,97 @@ def bench_groundexp(progdir, dom_path, shots):
     finish(s, total, done, shots)
 
 
+UNIT_CONSTRAINT = re.compile(r"^:-\s*(\w+)\(([^(),]*)\)\s*\.$")
+
+
 def bench_coloring(progdir, dump_dir):
+    """Any coloring stream from Alpha's per-shot dumps. Facts of the shot = the instance; the unit constraints the
+    mixed stream adds (':- c3(17).') become DATA nogood_c3(17) for the fixed compiled constraints of
+    ext/proasp/coloring-forbid (a program change would need a recompile)."""
     s = ProASP(progdir)
+    has_forbid = "nogood_" in open(os.path.join(progdir, "to_compile.asp")).read()
     files = sorted(glob(os.path.join(dump_dir, "shot-*.lp")))
     if not files:
         xc.die(f"no shot-*.lp dumps in {dump_dir}")
     total, done = 0.0, 0
     for k, f in enumerate(files, 1):
-        facts = "".join(l for l in open(f) if ":-" not in l and l.strip())
-        secs, st, _ = s.solve(facts)
+        facts = []
+        for l in open(f):
+            l = l.strip()
+            if not l or l.startswith("%"):
+                continue
+            m = UNIT_CONSTRAINT.match(l)
+            if m:
+                if not has_forbid:
+                    xc.die(f"{os.path.basename(f)} adds a constraint; use the coloring-forbid program")
+                facts.append(f"nogood_{m.group(1)}({m.group(2)}).")
+            elif ":-" not in l:
+                facts.append(l)
+        secs, st, _ = s.solve("\n".join(facts) + "\n")
         xc.emit_shot(k, secs, st, os.path.basename(f))
+        if st not in ("SAT", "UNSAT"):
+            break
+        total += secs
+        done += 1
+    finish(s, total, done, len(files))
+
+
+def bench_reach(progdir, enc_path, edges_path, shots):
+    """Base + one edge per shot (the paper protocol, shots+1 solves). The encoding's facts (start/1) are data."""
+    s = ProASP(progdir)
+    facts = "".join(l for l in open(enc_path) if l.strip() and not l.startswith("%") and ":-" not in l)
+    edges = [l.strip() for l in open(edges_path) if l.startswith("edge(")]
+    base = max(0, len(edges) - shots)
+    total, done = 0.0, 0
+    for k in range(0, shots + 1):
+        cur = edges[:base + k]
+        secs, st, _ = s.solve(facts + "\n".join(cur) + "\n")
+        xc.emit_shot(k, secs, st, f"edges={len(cur)}")
+        if st != "SAT":
+            break
+        total += secs
+        done += 1
+    finish(s, total, done, shots + 1)
+
+
+def bench_hamilton(progdir, inst_path, max_shots):
+    """Hamiltonian-cycle enumeration by rejection (tight layered reachability); forbidden cycles as DATA (forb(K), fe(K,X,Y)) for the fixed
+    compiled constraint ':- forb(K), not differs(K).' (equivalent to one ground constraint per cycle)."""
+    s = ProASP(progdir)
+    inst = open(inst_path).read()
+    # ProASP checks no positive loops, so reachability must be tight: layered reach(V,I) over the steps 0..n given
+    # as data (zero/1, succ/2), see ext/proasp/hamilton. A self-supporting reach/1 accepts disjoint subcycles.
+    n = len(set(re.findall(r"\bv\((\d+)\)", inst)))
+    inst += "zero(0).\n" + "".join(f"succ({i},{i + 1}).\n" for i in range(n))
+    forbids, total, done, answers, finished = "", 0.0, 0, 0, False
+    for k in range(1, max_shots + 1):
+        secs, st, model = s.solve(inst + forbids)
+        xc.emit_shot(k, secs, st)
+        if st not in ("SAT", "UNSAT"):
+            break
+        total += secs
+        done += 1
+        if st == "UNSAT":
+            finished = True
+            break
+        answers += 1
+        forbids += f"forb({k}).\n" + "".join(f"fe({k},{a},{b}).\n" for a, b in atoms(model, "in"))
+    print(f"RESULT_ANSWERS={answers}")
+    print(f"RESULT_FINISHED={1 if finished else 0}")
+    finish(s, total, done, done if finished else max_shots)
+
+
+def bench_queens(progdir, shot_dir):
+    """Incremental n-Queens: the cumulative board facts of examples/queens/gen_queens.py per shot."""
+    s = ProASP(progdir)
+    files = sorted(glob(os.path.join(shot_dir, "shot-*.add.lp")), key=lambda f: int(re.findall(r"shot-(\d+)", f)[-1]))
+    if not files:
+        xc.die(f"no shot-*.add.lp in {shot_dir}")
+    facts, total, done = "", 0.0, 0
+    for k, f in enumerate(files, 1):
+        facts += open(f).read()
+        secs, st, _ = s.solve(facts)
+        xc.emit_shot(k, secs, st)
         if st not in ("SAT", "UNSAT"):
             break
         total += secs
@@ -219,6 +303,12 @@ def main():
         bench_cutedge(prog, a[0], int(a[1]))
     elif b == "once":
         bench_once(prog, a[0])
+    elif b == "reach":
+        bench_reach(prog, a[0], a[1], int(a[2]))
+    elif b == "hamilton":
+        bench_hamilton(prog, a[0], int(a[1]))
+    elif b == "queens":
+        bench_queens(prog, a[0])
     elif b == "gardener":
         bench_gardener(prog, int(a[0]), int(a[1]), int(a[2]), int(a[3]), int(a[4]), a[5], a[6] if len(a) > 6 else None)
     else:

@@ -2,7 +2,7 @@
 # Cutedge (edge-retraction reachability) copperbench wrapper — Table 2.
 #
 #   bash run-cutedge.sh <config> <V> <pct> <seed>
-#     <config> : alpha-mss | alpha-rebuilt | clingo-rebuilt | clingo-mss
+#     <config> : any configuration of the matrix
 #     <V>      : number of vertices    <pct> : average % of edges present    <seed> : sample seed
 #
 # 10 incremental shots, 1 JIT warm-up (matches examples/cutedge/bench-cutedge-sweep.sh).

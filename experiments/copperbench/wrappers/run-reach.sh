@@ -2,7 +2,7 @@
 # Reachability (full base + ONE edge per shot) copperbench wrapper — Table 3.
 #
 #   bash run-reach.sh <config> <V> <Emult> <SHOTS> <seed>
-#     <config> : alpha-mss | alpha-rebuilt | clingo-rebuilt | clingo-mss
+#     <config> : any configuration of the matrix
 #     <V>      : vertices    <Emult> : edge multiplier (|E| = V * Emult)
 #     <SHOTS>  : number of single-edge growth shots        <seed> : sample seed
 #
@@ -33,7 +33,7 @@ MAIN="IncrementalReachBenchmark"
 case "$CONFIG" in
   alpha-mss|alpha-rebuilt|alpha-nsonly)
     mode=live; [[ "$CONFIG" == alpha-rebuilt ]] && mode=batch
-    abl=""; [[ "$CONFIG" == alpha-nsonly ]] && abl="$NSONLY_FLAG"   # ext: N_s-only ablation
+    abl=""; [[ "$CONFIG" == alpha-nsonly ]] && abl="$NSONLY_FLAG"
     JVM_EXTRA="-Dreach.oneEdgeShots=true $abl" run_java "$MAIN" "$ENCODING" "$EDGES" "$SHOTS" "$mode"
     secs="$(grab_seconds "total alpha time" "$JAVA_LOG")"   # single mode per run: unambiguous
     [[ -n "$secs" ]] && emit "$secs"
@@ -81,6 +81,11 @@ case "$CONFIG" in
   idlv2)
     LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
     run_ext "$LOG" "$PYTHON" "$EXT/idlv2_driver.py" reach "$ENCODING" "$EDGES" "$SHOTS"
+    ;;
+  proasp)
+    # Positive program: everything in ProASP's grounded part (ext/proasp/reach), the edges as data per shot.
+    LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+    run_ext "$LOG" $PROASP_RUNNER reach "$EXT/proasp/reach" "$ENCODING" "$EDGES" "$SHOTS"
     ;;
   *) echo "unknown config: $CONFIG" >&2; exit 2 ;;
 esac

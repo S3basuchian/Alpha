@@ -75,9 +75,7 @@ public final class IncrementalColoringBenchmark {
 	/**
 	 * Edit rotation ({@code -Dcoloring.rotation=...}): {@code mix} (default) cycles grow / add-edge / retract /
 	 * constrain; {@code grow} is pure pendant growth (monotone, never invalidates the current colouring);
-	 * {@code monotone} alternates grow / retract (both non-invalidating); {@code noconstrain} cycles grow /
-	 * add-edge / retract. The non-{@code mix} modes avoid the model-invalidating edits (add-edge, constrain)
-	 * that push the warm incremental search onto the colourability phase-transition cliff at large |V|.
+	 * {@code rotate} retracts one edge and adds one new edge per shot.
 	 */
 	private static final String ROTATION = System.getProperty("coloring.rotation", "mix");
 
@@ -275,35 +273,6 @@ public final class IncrementalColoringBenchmark {
 			}
 			opsOut.add(op);
 
-			// Experiment: inject extra ground constraints from a file right before a chosen shot's solve,
-			// to test whether specific nogoods are what a fresh solve has that the warm one lacks.
-			String injectFile = System.getProperty("coloring.injectFile");
-			if (injectFile != null && shot == Integer.getInteger("coloring.injectAtShot", -1)) {
-				try {
-					String cons = new String(Files.readAllBytes(Paths.get(injectFile)));
-					session.add(cons);
-					System.out.printf("  [injected constraints from %s before shot %d]%n", injectFile, shot);
-				} catch (IOException e) {
-					throw new RuntimeException(e);
-				}
-			}
-			// Experiment: eagerly ground EVERY edge-colouring constraint for the current graph before this shot,
-			// so the warm session's pruning-constraint set is provably COMPLETE (no path-dependent gap).
-			if (Boolean.getBoolean("coloring.eagerEdgeConstraints")) {
-				StringBuilder sb = new StringBuilder();
-				for (String key : edgeKeys) {
-					String[] ab = key.split(",");
-					for (int k = 0; k < COLORS; k++) {
-						String c = COLOR_PREDS[k];
-						sb.append(":- e(").append(ab[0]).append(",").append(ab[1]).append("), ")
-								.append(c).append("(").append(ab[0]).append("), ")
-								.append(c).append("(").append(ab[1]).append(").\n");
-					}
-				}
-				session.add(sb.toString());
-				System.out.printf("  [eagerly added %d edge constraints before shot %d]%n", edgeKeys.size() * COLORS, shot);
-			}
-
 			r = solveWithTimeout(exec, session, capSec);
 			model = r.model;
 			times.add(r.seconds);
@@ -454,10 +423,6 @@ public final class IncrementalColoringBenchmark {
 		switch (ROTATION) {
 			case "grow":       return 0;                    // pure pendant growth (monotone)
 			case "rotate":     return 4;                    // edge rotation: retract one edge AND add one new edge
-			case "retract":    return 2;                    // pure retraction
-			case "swap":       return (i % 2 == 0) ? 2 : 1; // alternate retract / add-edge
-			case "monotone":   return (i % 2 == 0) ? 0 : 2; // grow / retract (both non-invalidating)
-			case "noconstrain": return i % 3;               // grow / add-edge / retract
 			default:           return i % 4;                // "mix": grow / add-edge / retract / constrain
 		}
 	}
@@ -612,9 +577,6 @@ public final class IncrementalColoringBenchmark {
 
 	private static Alpha newAlpha() {
 		at.ac.tuwien.kr.alpha.api.config.SystemConfig cfg = new at.ac.tuwien.kr.alpha.api.config.SystemConfig();
-		if (Boolean.getBoolean("coloring.disableJustifications")) {
-			cfg.setDisableJustificationSearch(true);
-		}
 		String heuristic = System.getProperty("bench.heuristic");
 		if (heuristic != null) {
 			cfg.setBranchingHeuristicName(heuristic);
