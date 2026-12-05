@@ -82,11 +82,6 @@ public interface NoGoodStore {
 		return new int[] {0, 0};
 	}
 
-	/** EXPERIMENT (selective retention): re-force kept learned unit nogoods after a trail clear. */
-	default void reassertLearnedUnits() {
-		throw new UnsupportedOperationException("This NoGoodStore does not support reassertLearnedUnits.");
-	}
-
 	/** EXPERIMENT (constraint retraction): remove the given static (headless) nogoods from the store. */
 	default void removeStaticNoGoods(Collection<NoGood> noGoods) {
 		throw new UnsupportedOperationException("This NoGoodStore does not support removeStaticNoGoods.");
@@ -115,7 +110,7 @@ public interface NoGoodStore {
 	 * after clearing the assignment, to re-force the surviving facts and thereby re-trigger propagation of
 	 * their structural consequences.
 	 */
-	default void reassertUnits(Collection<NoGood> units) {
+	default java.util.List<NoGood> reassertUnits(Collection<NoGood> units) {
 		throw new UnsupportedOperationException("This NoGoodStore does not support reassertUnits.");
 	}
 

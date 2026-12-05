@@ -89,74 +89,11 @@ public class HeapOfActiveAtoms {
 	 * entries are now all equal-activity, so the previous shot's activity ordering no longer biases branching.
 	 */
 	public void reset() {
-		if ("keep".equals(HEURISTIC_RESET)) {
-			return;
-		}
-		if ("rescan".equals(HEURISTIC_RESET) && moms != null) {
-			// EXPERIMENT: recompute every atom's initial (MOMs) score from the nogoods currently in the store, i.e.
-			// from the whole program grounded so far, instead of seeding only the atoms grounded in the new shot.
-			Arrays.fill(activityScores, 0.0);
-			Arrays.fill(incrementedActivityScores, false);
-			currentActivityIncrement = 1.0;
-			stepsSinceLastDecay = 0;
-			numberOfNormalizations = 0;
-			heap.clear();
-			for (int atom = 1; atom < activityScores.length; atom++) {
-				double score = moms.getScore(atom);
-				if (score > 0.0) {
-					double activity = 1 - 1 / (Math.log(score + 1.01));
-					if (activity > SCORE_EPSILON) {
-						activityScores[atom] = activity;
-					}
-				}
-				heap.add(atom);
-			}
-			return;
-		}
-		if ("reseed".equals(HEURISTIC_RESET)) {
-			// EXPERIMENT: restore the scores a fresh solver would start with (the initial scores from the
-			// program's nogoods), instead of all-zero scores under which only newly grounded atoms are seeded.
-			boolean[] wasIncremented = incrementedActivityScores.clone();
-			Arrays.fill(activityScores, 0.0);
-			Arrays.fill(incrementedActivityScores, false);
-			currentActivityIncrement = 1.0;
-			stepsSinceLastDecay = 0;
-			numberOfNormalizations = 0;
-			heap.clear();
-			int n = Math.min(activityScores.length, seedScores.length);
-			for (int atom = 1; atom < activityScores.length; atom++) {
-				double seed = atom < n ? seedScores[atom] : 0.0;
-				activityScores[atom] = seed;
-				if (seed > 0.0 || wasIncremented[atom]) {
-					incrementedActivityScores[atom] = seedIncremented.length > atom && seedIncremented[atom];
-					heap.add(atom);
-				}
-			}
-			return;
-		}
 		Arrays.fill(activityScores, 0.0);
 		Arrays.fill(incrementedActivityScores, false);
 		currentActivityIncrement = 1.0;
 		stepsSinceLastDecay = 0;
 		numberOfNormalizations = 0;
-	}
-
-	private static final String HEURISTIC_RESET = System.getProperty("alpha.session.heuristicReset", "zero");
-	private static final boolean TRACK_SEED = "reseed".equals(HEURISTIC_RESET);
-	private double[] seedScores = new double[0];
-	private boolean[] seedIncremented = new boolean[0];
-
-	private void recordSeed(int atom, double score, boolean additive) {
-		if (seedScores.length <= atom) {
-			seedScores = Arrays.copyOf(seedScores, Math.max(atom + 1, seedScores.length * 2));
-			seedIncremented = Arrays.copyOf(seedIncremented, seedScores.length);
-		}
-		if (additive) {
-			seedScores[atom] += score;
-			seedIncremented[atom] = true;
-		} else if (score > seedScores[atom]) {
-			seedScores[atom] = score;
-		}
 	}
 
 	/**
@@ -246,9 +183,6 @@ public class HeapOfActiveAtoms {
 				if (score > 0.0) {
 					double newActivity = 1 - 1 / (Math.log(score + 1.01));
 					if (newActivity - activityScores[atom] > SCORE_EPSILON) {	// avoid computation overhead if score does not increase
-						if (TRACK_SEED) {
-							recordSeed(atom, newActivity, false);
-						}
 						if (numberOfNormalizations > 0) {
 							newActivity = normalizeNewActivityScore(newActivity);
 						}
@@ -268,9 +202,6 @@ public class HeapOfActiveAtoms {
 		LOGGER.debug("Initializing activity scores naively");
 		for (Integer literal : newNoGood) {
 			int atom = atomOf(literal);
-			if (TRACK_SEED) {
-				recordSeed(atom, 1.0, true);
-			}
 			incrementActivity(atom);
 		}
 	}

@@ -3,29 +3,79 @@ package at.ac.tuwien.kr.alpha.core.solver;
 import java.util.BitSet;
 
 /**
- * EXPERIMENT (selective retention of learned nogoods across fact retraction).
+ * Retention of nogoods across shot boundaries, with dependency sets and conditions.
  *
- * <p>A dependency set is a set of atom ids, each the atom of a unit nogood (a fact). A learned nogood's set
- * contains every unit its derivation relied on: the units behind each decision-level-0 literal that conflict
- * analysis removed, and the sets of the learned nogoods it resolved through. When facts are retracted, only the
- * learned nogoods whose set contains a retracted atom have to be dropped. Sets are never mutated after creation
- * and may be shared.
+ * <p>A dependency set is a set of condition bits. A fact bit stands for "this fact is present" (broken by retracting
+ * it); a predicate bit for "no fact of this predicate is added" (broken by adding one); a retract bit for "no fact of
+ * this predicate is retracted". A learned nogood's set contains every condition its derivation relied on: the units
+ * behind each decision-level-0 literal that conflict analysis removed, and the sets of the nogoods it resolved
+ * through. At a shot boundary only the nogoods whose set contains a broken condition are dropped. Sets are never
+ * mutated after creation and may be shared.
  *
- * <p>Mode ({@code -Dalpha.session.retention}): {@code dropall} (default, no tracking), {@code count} (track and
- * report how many learned nogoods would survive, still drop all), {@code selective} (drop only the dependent ones).
+ * <p>Retention ladder ({@code -Dalpha.session.retention}, default {@code closedworld}):
+ * <ul>
+ * <li>{@code none}: every learned nogood is dropped at every shot boundary (only structural nogoods carry over);</li>
+ * <li>{@code dropall}: all learned nogoods are dropped at a retraction; nogoods derived through completion or
+ * foundedness nogoods are purged at every shot;</li>
+ * <li>{@code selective}: at a retraction only the learned nogoods depending on a retracted fact are dropped;</li>
+ * <li>{@code completion}: selective, and completion nogoods (and what was learned through them) are kept until a fact
+ * of their head predicate is added;</li>
+ * <li>{@code closedworld}: completion, and foundedness nogoods are kept until a fact is added over a predicate in a
+ * head or positive body of a head-bearing rule, or retracted over a predicate in a negative body of one.</li>
+ * </ul>
+ *
+ * <p>Test only ({@code -Dalpha.test.unsound=keepall|ignoreAdds|foundednessNoCondition}): each switches off one
+ * safety condition and is deliberately UNSOUND; the differential fuzzers must detect it.
  */
 public final class RetractionDeps {
-	public static final String MODE = System.getProperty("alpha.session.retention", "dropall");
-	public static final boolean TRACK = !"dropall".equals(MODE);
-	/** Mode {@code closedworld}: selective, and completion nogoods are kept until a fact of their head predicate is added. */
-	public static final boolean CLOSED_WORLD = "closedworld".equals(MODE);
+	public static final String MODE = System.getProperty("alpha.session.retention", "closedworld");
+	static {
+		if (!java.util.Arrays.asList("none", "dropall", "selective", "completion", "closedworld").contains(MODE)) {
+			throw new IllegalArgumentException("alpha.session.retention must be none|dropall|selective|completion|closedworld, got " + MODE);
+		}
+	}
+	public static final boolean NONE = "none".equals(MODE);
+	/** Modes completion and closedworld: completion nogoods are kept under their condition. */
+	public static final boolean CLOSED_WORLD = "completion".equals(MODE) || "closedworld".equals(MODE);
+	/** Mode closedworld: foundedness nogoods are kept under their condition. */
+	public static final boolean CLOSED_WORLD_FOUNDEDNESS = "closedworld".equals(MODE);
 	public static final boolean SELECTIVE = "selective".equals(MODE) || CLOSED_WORLD;
+	public static final boolean TRACK = SELECTIVE;
+
+	private static final String UNSOUND = System.getProperty("alpha.test.unsound", "");
+	/** UNSOUND test control: nothing is dropped at a retraction (needs a tracking mode). */
+	public static final boolean UNSOUND_KEEP_ALL = "keepall".equals(UNSOUND);
+	/** UNSOUND test control: added facts never break a condition. */
+	public static final boolean UNSOUND_IGNORE_ADDS = "ignoreAdds".equals(UNSOUND);
+	/** UNSOUND test control: foundedness nogoods are kept without any condition. */
+	public static final boolean UNSOUND_FOUNDEDNESS_NO_CONDITION = "foundednessNoCondition".equals(UNSOUND);
 
 	private static final java.util.Map<Object, Integer> PREDICATE_INDEX = new java.util.HashMap<>();
 
-	/** Condition "the fact with this atom id is present" (broken by retracting it). */
-	public static int factBit(int atom) {
-		return atom * 2;
+	/** Dense index per fact atom id (0 = not yet indexed, else index + 1), so dependency sets stay small. */
+	private static int[] factIndex = new int[1024];
+	private static int factCount;
+
+	/**
+	 * Condition "the fact with this atom id is present" (broken by retracting it). Fact atoms get dense indices in
+	 * order of first use: indexing by the raw atom id made every set as long as the largest atom id it contains,
+	 * and the unions over millions of level-0 assignments then dominated time and garbage collection.
+	 */
+	public static synchronized int factBit(int atom) {
+		if (atom >= factIndex.length) {
+			factIndex = java.util.Arrays.copyOf(factIndex, Math.max(atom + 1, factIndex.length * 2));
+		}
+		int index = factIndex[atom];
+		if (index == 0) {
+			index = ++factCount;
+			factIndex[atom] = index;
+		}
+		return (index - 1) * 2;
+	}
+
+	/** Condition "no fact of this predicate is retracted" (broken by retracting one). */
+	public static int predicateRetractBit(Object predicate) {
+		return predicateBit(java.util.Arrays.asList("retract", predicate));
 	}
 
 	/** Condition "no fact of this predicate is added" (broken by adding one). */
@@ -37,8 +87,6 @@ public final class RetractionDeps {
 		}
 		return index * 2 + 1;
 	}
-	/** Also re-assert kept learned unit nogoods after a shot boundary ({@code -Dalpha.session.reassertLearnedUnits=true}). */
-	public static final boolean REASSERT_LEARNED_UNITS = Boolean.getBoolean("alpha.session.reassertLearnedUnits");
 
 	private RetractionDeps() {
 	}

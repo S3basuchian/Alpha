@@ -291,8 +291,6 @@ public class AnalyzeUnjustified {
 		return sb.toString();
 	}
 
-	private static final boolean PREFILTER = !Boolean.getBoolean("alpha.justification.noPrefilter");
-
 	/**
 	 * Atoms over the pattern's predicate that agree with the pattern on all of its ground arguments. Every caller
 	 * unifies the candidates with the pattern anyway, so candidates differing in a ground argument can never match;
@@ -301,9 +299,6 @@ public class AnalyzeUnjustified {
 	private Iterator<Atom> getAssignedAtomsMatching(Atom pattern) {
 		Predicate predicate = pattern.getPredicate();
 		Iterator<Atom> all = getAssignedAtomsOverPredicate(predicate);
-		if (!PREFILTER) {
-			return all;
-		}
 		List<Term> patternTerms = pattern.getTerms();
 		int n = patternTerms.size();
 		int[] groundPos = new int[n];

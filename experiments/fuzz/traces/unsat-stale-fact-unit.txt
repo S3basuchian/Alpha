@@ -1,0 +1,9 @@
+ADD :- far(X), far(Y), e(X,Y).
+ADD far(5). far(4).
+ADD e(4,5).
+SOLVE
+ADD far(2).
+SOLVE
+DEL far(2).
+DEL far(5).
+SOLVEALL

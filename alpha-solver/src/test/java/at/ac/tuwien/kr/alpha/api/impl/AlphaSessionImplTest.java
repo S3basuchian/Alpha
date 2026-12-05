@@ -53,6 +53,97 @@ public class AlphaSessionImplTest {
 				"e now a fact -> d derived -> SAT; must not carry stale closing FALSE for e");
 	}
 
+	/**
+	 * The session keeps the live solver after an UNSAT shot (no rebuild). Solving an unchanged UNSAT
+	 * program again must stay UNSAT.
+	 */
+	@Test
+	public void unsatShotSolvedTwiceStaysUnsat() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("a. :- a.");
+		assertTrue(collect(session).isEmpty());
+		assertTrue(collect(session).isEmpty(), "second solve of the same UNSAT program must stay UNSAT");
+	}
+
+	/**
+	 * A constraint that is violated by facts the moment it is grounded conflicts at dl 0 and is not stored
+	 * in the nogood store. With the solver kept alive after the UNSAT shot, that nogood must survive: when a
+	 * fact is retracted the shot becomes SAT, and when the fact comes back the constraint must still fire.
+	 */
+	@Test
+	public void constraintConflictingAtGroundTimeSurvivesUnsatShot() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("p. q. r :- p. :- p, q.");
+		assertTrue(collect(session).isEmpty(), "p, q facts violate ':- p, q'");
+		session.removeFacts("q.");
+		assertEquals(AnswerSetsParser.parse("{ p, r }"), collect(session));
+		session.add("q.");
+		assertTrue(collect(session).isEmpty(), "constraint lost across the UNSAT shot");
+		session.removeFacts("p.");
+		assertEquals(AnswerSetsParser.parse("{ q }"), collect(session));
+	}
+
+	/**
+	 * Two UNSAT shots in a row, each ending in a level-0 conflict. The second shot's new constraint instance
+	 * (for {@code e(3,4)}) must not be lost when the first shot's deferred nogood conflicts again: after the
+	 * retraction that removes the first violation, the second still makes the program UNSAT.
+	 * Found by RetentionFuzz with {@code -Dfuzz.headFacts=true}.
+	 */
+	@Test
+	public void secondUnsatShotKeepsItsNewConstraintInstances() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add(":- e(V,W), c4(V), c4(W).");
+		session.add("c4(3). c4(11). e(11,12). c4(12). c4(4). e(5,9).");
+		assertTrue(collect(session).isEmpty());
+		session.add("e(3,4).");
+		assertTrue(collect(session).isEmpty());
+		session.removeFacts("e(5,9).");
+		session.removeFacts("c4(12).");
+		assertTrue(collect(session).isEmpty(), "e(3,4) with c4(3), c4(4) still violates the constraint");
+	}
+
+	/**
+	 * A fact whose unit was left out of the store by an UNSAT shot must disappear when it is retracted: after
+	 * retracting {@code far(5)} the program has exactly one answer set. Found by RetentionFuzz with head facts.
+	 */
+	@Test
+	public void retractedFactFromUnsatShotDoesNotComeBack() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add(":- far(X), far(Y), e(X,Y).");
+		session.add("far(5). far(4).");
+		session.add("e(4,5).");
+		assertTrue(collect(session).isEmpty());
+		session.add("far(2).");
+		assertTrue(collect(session).isEmpty());
+		session.removeFacts("far(2).");
+		session.removeFacts("far(5).");
+		assertEquals(AnswerSetsParser.parse("{ e(4,5), far(4) }"), collect(session));
+	}
+
+	/** UNSAT, then SAT after an add, then UNSAT after a retraction, then SAT again: one live session. */
+	@Test
+	public void alternatingUnsatAndSatShots() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("p :- q. :- not p.");
+		assertTrue(collect(session).isEmpty());
+		session.add("q.");
+		assertEquals(AnswerSetsParser.parse("{ p, q }"), collect(session));
+		session.removeFacts("q.");
+		assertTrue(collect(session).isEmpty());
+		session.add("p.");
+		assertEquals(AnswerSetsParser.parse("{ p }"), collect(session));
+	}
+
+	/** Choices that are UNSAT by search (not at dl 0 from facts alone), then a constraint is added: stays UNSAT. */
+	@Test
+	public void searchUnsatThenAddedConstraintStaysUnsat() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("{ x(1); x(2) }. :- x(1), x(2). :- not x(1), not x(2). :- x(1). :- x(2).");
+		assertTrue(collect(session).isEmpty());
+		session.add(":- not x(1).");
+		assertTrue(collect(session).isEmpty());
+	}
+
 	@Test
 	public void singleAddThenSolve() {
 		Alpha alpha = new AlphaImpl();

@@ -198,8 +198,8 @@ public final class RelGardener {
 			}
 			shots = Math.min(shots, traj.size());
 		}
-		System.out.printf("relgardener mode=%s W=%d h=%d frogs=%d shots=%d seed=%d replay=%b nsonly=%s%n", mode, w, h, numFrogs, shots, seed,
-				traj != null, System.getProperty("alpha.session.dropLearnedEveryShot", "false"));
+		System.out.printf("relgardener mode=%s W=%d h=%d frogs=%d shots=%d seed=%d replay=%b retention=%s%n", mode, w, h, numFrogs, shots, seed,
+				traj != null, System.getProperty("alpha.session.retention", "closedworld"));
 
 		ExecutorService exec = Executors.newSingleThreadExecutor(r -> {
 			Thread th = new Thread(r);

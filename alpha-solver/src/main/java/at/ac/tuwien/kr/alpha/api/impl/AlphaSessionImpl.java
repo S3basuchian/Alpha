@@ -83,8 +83,8 @@ public final class AlphaSessionImpl implements AlphaSession {
 	/** EXPERIMENT (closed-world retention): the "no fact of predicate p is added" conditions this shot's additions break. */
 	private static java.util.BitSet brokenByAddedFacts(Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> changedFactPredicates) {
 		java.util.BitSet broken = new java.util.BitSet();
-		// -Dalpha.session.retention.ignoreAdds=true is deliberately UNSOUND: it exists to check that the fuzzer notices.
-		if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.CLOSED_WORLD && !Boolean.getBoolean("alpha.session.retention.ignoreAdds")) {
+		// alpha.test.unsound=ignoreAdds is deliberately UNSOUND: it exists to check that the fuzzer notices.
+		if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.CLOSED_WORLD && !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.UNSOUND_IGNORE_ADDS) {
 			for (at.ac.tuwien.kr.alpha.api.programs.Predicate predicate : changedFactPredicates) {
 				broken.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(predicate));
 			}
@@ -158,11 +158,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 	}
 
 	/**
-	 * Ablation switch ({@code -Dalpha.session.dropLearnedEveryShot=true}): treat every warm shot like a retraction
-	 * shot, i.e. drop all learned nogoods N_l at the shot boundary and carry only the structural nogoods N_s (plus
-	 * grounder and atom store) across shots. Isolates the contribution of learned-nogood reuse; off by default.
+	 * Retention {@code none} (see {@link at.ac.tuwien.kr.alpha.core.solver.RetractionDeps}): treat every warm shot like
+	 * a retraction shot, i.e. drop all learned nogoods N_l at the shot boundary and carry only the structural nogoods
+	 * N_s (plus grounder and atom store) across shots. Isolates the contribution of learned-nogood reuse.
 	 */
-	private static final boolean DROP_LEARNED_EVERY_SHOT = Boolean.getBoolean("alpha.session.dropLearnedEveryShot");
+	private static final boolean DROP_LEARNED_EVERY_SHOT = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.NONE;
 
 	AlphaSessionImpl(Alpha alpha) {
 		this((AlphaImpl) alpha, null);
@@ -202,7 +202,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// only add restrictions and don't weaken anything — they are sound to add between shots.
 		// Until learned-nogood provenance tracking lands, reject head-bearing rule extension; users
 		// wanting to rewrite rules can call reset() first.
-		if (atomStore != null && !Boolean.getBoolean("alpha.session.allowRuleAdd")) {
+		if (atomStore != null) {
 			for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<?> r : program.getRules()) {
 				if (!r.isConstraint()) {
 					throw new IllegalStateException(
@@ -304,15 +304,10 @@ public final class AlphaSessionImpl implements AlphaSession {
 			applyPendingRetractions();
 		}
 		final boolean filterChanged = lastFilter != null && lastFilter != filter;
-		// A previous shot that ended in a decision-level-0 conflict (UNSAT proven at the root) leaves the live
-		// solver + grounder in a state the warm resets cannot soundly repair: there is no consistent dl-0
-		// fixpoint to return to, and the lazy grounder may have short-circuited before grounding all reachable
-		// instances. Reusing it yields spurious answer sets (re-solve/add) or missing derivations (retract), so
-		// force a full rebuild instead. Search-exhausted UNSAT (a consistent dl-0 fixpoint existed) is handled
-		// correctly by the warm resets and does not set this flag.
-		final boolean priorShotEndedInDl0Conflict = liveSolver instanceof DefaultSolver
-				&& ((DefaultSolver) liveSolver).hasEndedInDecisionLevelZeroConflict();
-		final boolean grounderUsable = atomStore != null && !filterChanged && !priorShotEndedInDl0Conflict;
+		// A previous shot that ended in UNSAT, even one proven at decision level 0, keeps the live solver: the
+		// nogoods that the level-0 conflict left out of the store are kept aside by the solver and added at the
+		// start of the next search, and the warm reset clears the whole trail anyway.
+		final boolean grounderUsable = atomStore != null && !filterChanged;
 
 		Solver solver;
 		if (!grounderUsable) {
@@ -328,6 +323,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 						+ solver.getClass().getSimpleName() + ".");
 			}
 			liveSolver = solver;
+			if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.CLOSED_WORLD_FOUNDEDNESS) {
+				// alpha.test.unsound=foundednessNoCondition: UNSOUND fuzz control (foundedness nogoods never dropped).
+				((DefaultSolver) liveSolver).setFoundednessCondition(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.UNSOUND_FOUNDEDNESS_NO_CONDITION
+						? new java.util.BitSet() : supportPredicates);
+			}
 		} else {
 			// Incremental path — every warm shot. Push new rules/facts, then either warm-start (monotone
 			// add-only shot: keep trail + learned nogoods + VSIDS, reset to dl 0) or, if a fact was retracted
@@ -354,7 +354,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 				java.util.BitSet retractedAtoms = sessionGrounder.drainRetractedUnitAtoms();
 				if (retractedAtoms != null) {
 					retractedAtoms.or(brokenByAddedFacts(changedFactPredicates));
+					for (at.ac.tuwien.kr.alpha.api.programs.Predicate predicate : retractedFactPredicates) {
+						retractedAtoms.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateRetractBit(predicate));
+					}
 				}
+				retractedFactPredicates.clear();
 				if (retractionThisShot && !DROP_LEARNED_EVERY_SHOT && retractedAtoms != null && pendingStructuralRemovalsWereEmpty) {
 					((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods(), retractedAtoms);
 				} else {
@@ -432,6 +436,9 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// (making every kept watch trivially valid — no re-ingest), drops all learned nogoods (any may be
 		// unsound in the reduced program), and re-asserts the surviving units. VSIDS is preserved for free
 		// (same solver object). Dead structural nogoods stay inert; re-adding a fact re-activates them.
+		for (Atom fact : pendingRetractions) {
+			retractedFactPredicates.add(fact.getPredicate());
+		}
 		Set<Integer> droppedFactUnitNoGoodIds = grounder.retractFacts(pendingRetractions);
 		this.pendingRetractions.clear();
 		if (droppedFactUnitNoGoodIds.isEmpty()) {
@@ -461,6 +468,12 @@ public final class AlphaSessionImpl implements AlphaSession {
 	 */
 	/** EXPERIMENT (closed-world retention): predicates of facts that arrived inside rule fragments this shot. */
 	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> fragmentFactPredicates = new HashSet<>();
+
+	/** Predicates of facts retracted since the last shot (closed-world foundedness conditions they break). */
+	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> retractedFactPredicates = new HashSet<>();
+
+	/** Predicate bits of all predicates occurring in head-bearing rules (see rebuildPersistentState). */
+	private java.util.BitSet supportPredicates;
 
 	private List<CompiledRule> applyPendingRuleFragments() {
 		List<CompiledRule> allNewRules = new ArrayList<>();
@@ -504,6 +517,23 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// rules (they're gone). For session-level use we keep the rules in the compiled program and
 		// let the lazy grounder fire them on demand.
 		CompiledProgram compiled = alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
+		// EXPERIMENT (closed-world retention of foundedness nogoods): only a fact over a predicate occurring in a
+		// head-bearing rule can give an atom new support (head-bearing rules cannot be added to a live session).
+		this.supportPredicates = new java.util.BitSet();
+		// Support can only grow by ADDING a fact over a predicate in a head or positive body of a head-bearing
+		// rule, or by RETRACTING a fact over a predicate in a negative body of one.
+		for (at.ac.tuwien.kr.alpha.core.programs.rules.CompiledRule rule : compiled.getRules()) {
+			if (rule.isConstraint()) {
+				continue;
+			}
+			supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(rule.getHeadAtom().getPredicate()));
+			for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getPositiveBody()) {
+				supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(literal.getPredicate()));
+			}
+			for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getNegativeBody()) {
+				supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateRetractBit(literal.getPredicate()));
+			}
+		}
 
 		this.atomStore = new AtomStoreImpl();
 		SystemConfig cfg = alpha.getSystemConfig();

@@ -165,8 +165,8 @@ public final class PlantGardener {
 		int pc = sc;
 		int pr = sr;
 		int knownCount = reveal(plant, known, w, pc, pr, radius, history);
-		System.out.printf("plants mode=%s W=%d plantPct=%d radius=%d slack=%d seed=%d shortest=%d horizon=%d nsonly=%s%n",
-				mode, w, plantPct, radius, slack, seed, path.length, horizon, System.getProperty("alpha.session.dropLearnedEveryShot", "false"));
+		System.out.printf("plants mode=%s W=%d plantPct=%d radius=%d slack=%d seed=%d shortest=%d horizon=%d retention=%s%n",
+				mode, w, plantPct, radius, slack, seed, path.length, horizon, System.getProperty("alpha.session.retention", "closedworld"));
 
 		ExecutorService exec = Executors.newSingleThreadExecutor();
 		boolean live = mode.equals("live");

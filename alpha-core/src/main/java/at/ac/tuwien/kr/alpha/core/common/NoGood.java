@@ -58,6 +58,13 @@ public class NoGood implements NoGoodInterface, Comparable<NoGood> {
 
 	/** EXPERIMENT (closed-world retention): a grounder-emitted completion nogood kept under a validity condition. */
 	private boolean conditionalCompletion;
+	/** A learned resolvent re-tagged TRANSIENT because it was derived through a transient nogood: purged at the
+	 * shot boundary, but within the shot it is an ordinary (deletable) learned nogood. */
+	private boolean taintedLearned;
+
+	public boolean isTaintedLearned() {
+		return taintedLearned;
+	}
 
 	public boolean isConditionalCompletion() {
 		return conditionalCompletion;
@@ -232,7 +239,9 @@ public class NoGood implements NoGoodInterface, Comparable<NoGood> {
 	 * persisting (unsoundly) in the learned-nogood store.
 	 */
 	public NoGood asTransient() {
-		return new NoGood(TRANSIENT, literals.clone());
+		NoGood copy = new NoGood(TRANSIENT, literals.clone());
+		copy.taintedLearned = true;
+		return copy;
 	}
 
 	/**

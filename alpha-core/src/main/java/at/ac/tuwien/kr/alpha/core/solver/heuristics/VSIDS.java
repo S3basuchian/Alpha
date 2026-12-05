@@ -189,7 +189,7 @@ public class VSIDS implements ActivityBasedBranchingHeuristic {
 		}
 
 		if (assignment instanceof at.ac.tuwien.kr.alpha.core.solver.TrailAssignment) {
-			// EXPERIMENT (previous-model guidance, modes phase / phase2).
+			// Previous-answer-set guidance: prefer TRUE for atoms that were true in the last shot's answer set.
 			int preferred = ((at.ac.tuwien.kr.alpha.core.solver.TrailAssignment) assignment).getPreferredPhase(atom);
 			if (preferred != 0) {
 				return preferred == 1;
@@ -232,9 +232,6 @@ public class VSIDS implements ActivityBasedBranchingHeuristic {
 		// Cold-reset the warm heuristic: clear accumulated atom activity and sign bias so a new shot does not
 		// inherit branching preferences tuned to a previous (possibly now-invalidated) answer set.
 		heapOfActiveAtoms.reset();
-		if ("keep".equals(System.getProperty("alpha.session.heuristicReset")) || Boolean.getBoolean("alpha.session.keepSigns")) {
-			return;
-		}
 		Arrays.fill(signBalances, 0);
 	}
 

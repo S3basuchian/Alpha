@@ -1,0 +1,9 @@
+ADD :- e(V,W), c4(V), c4(W).
+ADD c4(3). c4(11). e(11,12). c4(12). c4(4). e(5,9).
+SOLVEALL
+DEL c3(8).
+ADD e(3,4).
+SOLVE
+DEL e(5,9).
+DEL c4(12).
+SOLVEALL

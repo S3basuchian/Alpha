@@ -1,0 +1,5 @@
+ADD in(X) :- v(X), not out(X). out(X) :- v(X), not in(X). cov(X) :- in(Y), e(Y,X). :- need(X), not cov(X).
+ADD v(1). v(2). in(7). e(2,6). out(2).
+SOLVEALL
+DEL out(2).
+SOLVEALL

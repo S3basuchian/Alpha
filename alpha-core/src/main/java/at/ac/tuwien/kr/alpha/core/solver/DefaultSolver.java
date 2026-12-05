@@ -112,23 +112,18 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	private boolean enumerationUsed;
 
 	/**
-	 * Set to {@code true} when this shot's search terminated in a conflict at decision level 0 — an UNSAT
-	 * proven at the root (an empty nogood, or conflict analysis that resolved to dl 0). Such a shot leaves no
-	 * consistent dl-0 fixpoint and may have short-circuited grounding, so the incremental resets
-	 * ({@link #resetForNewShot(Collection)} / {@link #retractInPlace(Collection)}) cannot soundly repair it and the
-	 * session must rebuild from scratch before the next shot. Contrast search-exhausted UNSAT (conflict only
-	 * after choices, over a consistent dl-0 fixpoint), which the warm resets handle correctly. Reset at each
-	 * shot start; read by the session via {@link #hasEndedInDecisionLevelZeroConflict()}.
+	 * Program nogoods that were handed over by the grounder (or re-added after a conflict) but are not in the store
+	 * because the shot ended in a decision-level-0 conflict first: the violated nogood itself and the rest of its
+	 * batch. The grounder never emits them again, so a session that keeps this solver after an UNSAT shot must add
+	 * them at the start of the next search ({@link #initializeSearch()}). Learned and transient nogoods are not
+	 * kept: dropping a learned nogood is always sound, and transient ones would be purged at the shot boundary.
 	 */
-	private boolean endedInDecisionLevelZeroConflict;
+	private final LinkedHashMap<Integer, NoGood> deferredNoGoods = new LinkedHashMap<>();
 
-	/**
-	 * @return whether the last shot ended in a decision-level-0 conflict (see
-	 *         {@link #endedInDecisionLevelZeroConflict}). The session uses this to force a full rebuild
-	 *         instead of a warm reset before the next shot.
-	 */
-	public boolean hasEndedInDecisionLevelZeroConflict() {
-		return endedInDecisionLevelZeroConflict;
+	private void deferNoGood(int id, NoGood noGood) {
+		if (noGood.getType() != NoGood.Type.LEARNT && noGood.getType() != NoGood.Type.TRANSIENT) {
+			deferredNoGoods.put(id, noGood);
+		}
 	}
 
 	private final PerformanceLog performanceLog;
@@ -176,6 +171,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			performanceLog.writeIfTimeForLogging(LOGGER);
 			if (searchState.isSearchSpaceCompletelyExplored) {
 				LOGGER.debug("Search space has been fully explored, there are no more answer-sets.");
+				printConflictStats("exhausted");
 				logStats();
 				return false;
 			}
@@ -183,21 +179,11 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			if (conflictCause != null) {
 				LOGGER.debug("Conflict encountered, analyzing conflict.");
 				learnFromConflict(conflictCause);
-				if (assignment instanceof TrailAssignment && ((TrailAssignment) assignment).consumeRestartRequest()
+				// Luby restarts, only in shots that start with a stored answer set of an earlier shot (AlphaInc
+				// sessions after their first shot); plain Alpha and rebuilt sessions never restart.
+				if (assignment instanceof TrailAssignment && ((TrailAssignment) assignment).hasPreviousShotModel()
+						&& ++conflictsSinceRestart >= luby(restartIndex) * (long) RESTART_UNIT
 						&& !searchState.isSearchSpaceCompletelyExplored && assignment.getDecisionLevel() > 0) {
-					choiceManager.backjump(0);
-				}
-				// Luby restarts (-Dalpha.solver.restartUnit=<conflicts>, 0 = off).
-				// -Dalpha.solver.restartMode=mixed adds the quality-based trigger of upstream Alpha's unmerged branch
-				// phase_saving_and_restarts (MixedRestartStrategy): also restart once at least 50 conflicts have
-				// passed and the recent average LBD of learned nogoods exceeds the long-term average by 25%.
-				if (RESTART_UNIT > 0 && (RESTART_ALWAYS || assignment instanceof TrailAssignment && ((TrailAssignment) assignment).hasPreviousShotModel())
-						&& (++conflictsSinceRestart >= luby(restartIndex) * (long) RESTART_UNIT
-						|| RESTART_MIXED && conflictsSinceRestart > 50L * (1 + qualityRestartsThisShot) && lbdFast / 125 > lbdSlow / 100)
-						&& !searchState.isSearchSpaceCompletelyExplored && assignment.getDecisionLevel() > 0) {
-					// Unlike upstream, the minimum gap of the quality trigger grows with every restart of the shot:
-					// with a constant gap of 50 conflicts the search can restart forever without finishing.
-					qualityRestartsThisShot++;
 					dbgRestarts++;
 					conflictsSinceRestart = 0;
 					restartIndex++;
@@ -223,6 +209,19 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	private void initializeSearch() {
 		// Initially, get NoGoods from grounder.
 		performanceLog.initialize();
+		if (!deferredNoGoods.isEmpty()) {
+			// Nogoods left out of the store by the previous shot's level-0 conflict (see deferredNoGoods). They are
+			// ingested in ONE batch with this shot's first grounder output: if the batch conflicts at level 0 again,
+			// ingest defers everything it did not store, so nothing the grounder hands over in this shot is lost.
+			Map<Integer, NoGood> batch = new LinkedHashMap<>(deferredNoGoods);
+			deferredNoGoods.clear();
+			batch.putAll(grounder.getNoGoods(assignment));
+			if (!ingest(batch)) {
+				searchState.isSearchSpaceCompletelyExplored = true;
+			}
+			searchState.hasBeenInitialized = true;
+			return;
+		}
 		getNoGoodsFromGrounderAndIngest();
 		searchState.hasBeenInitialized = true;
 	}
@@ -275,6 +274,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 
 	/** EXPERIMENT (constraint retraction): remove a retracted constraint's structural nogoods from the live store. */
 	public void removeStructuralNoGoods(Collection<NoGood> noGoods) {
+		deferredNoGoods.values().removeIf(noGoods::contains);
 		store.removeStaticNoGoods(noGoods);
 	}
 
@@ -319,7 +319,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	 * @param dropAllLearned drop every learned nogood (retraction); otherwise keep the sound LEARNT ones
 	 */
 	private void resetInPlace(Collection<NoGood> survivingUnits, boolean dropAllLearned) {
-		endedInDecisionLevelZeroConflict = false;
+		// Deferred unit nogoods are not carried across the boundary: the caller passes every surviving unit,
+		// which is re-forced below (and deferred again if it conflicts), while the unit of a fact retracted in
+		// this boundary must disappear with it.
+		deferredNoGoods.values().removeIf(noGood -> noGood.size() == 1);
 		if (assignment.getDecisionLevel() > 0) {
 			choiceManager.backjump(0);
 		}
@@ -331,8 +334,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		// a purge with no enumeration nogoods present is a no-op.
 		if (Boolean.getBoolean("alpha.session.retentionLog")) {
 			int[] t = store.countTransientAndLearned();
-			System.err.printf("TRANSIENT purged=%d (justification=%d, tainted-learned=%d, enumeration=%d, completion+other=%d) clean-learned-in-store=%d learned-clean-this-shot=%d%n",
-					t[0], statJustification, statTaintedLearned, statEnumeration, t[0] - statJustification - statTaintedLearned - statEnumeration, t[1], statCleanLearned);
+			// Created-this-shot counts include nogoods that learned-nogood deletion already removed, so they do not
+			// add up to the purged total.
+			System.err.printf("TRANSIENT purged=%d | created this shot: justification=%d tainted-learned=%d enumeration=%d clean-learned=%d | learned in store=%d%n",
+					t[0], statJustification, statTaintedLearned, statEnumeration, statCleanLearned, t[1]);
 		}
 		statJustification = 0;
 		statTaintedLearned = 0;
@@ -343,8 +348,8 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		assignment.clear();   // T ← ∅ : every ordinary watch is trivially valid after a full clear
 		if (dropAllLearned) {
 			if (RetractionDeps.TRACK && retractedUnitAtoms != null) {
-				// Mode "keepall" is deliberately UNSOUND (drops nothing); it exists to check that the fuzzer can see errors.
-				final boolean keepAll = "keepall".equals(RetractionDeps.MODE);
+				// alpha.test.unsound=keepall is deliberately UNSOUND (drops nothing); it checks that the fuzzer sees errors.
+				final boolean keepAll = RetractionDeps.UNSOUND_KEEP_ALL;
 				int[] counts = store.dropLearnedNoGoodsDependingOn(keepAll ? new java.util.BitSet() : retractedUnitAtoms,
 						RetractionDeps.SELECTIVE || keepAll);
 				retentionStats[0]++;
@@ -360,20 +365,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			}
 		}
 		choiceManager.reset();
-		if (Boolean.getBoolean("alpha.debug.units")) {
-			StringBuilder sb = new StringBuilder("REASSERT units:");
-			for (NoGood unit : survivingUnits) {
-				sb.append(' ').append(atomStore.noGoodToString(unit));
-			}
-			System.err.println(sb);
-		}
-		store.reassertUnits(survivingUnits);
-		if (RetractionDeps.REASSERT_LEARNED_UNITS) {
-			store.reassertLearnedUnits();
+		for (NoGood conflictingUnit : store.reassertUnits(survivingUnits)) {
+			deferNoGood(grounder.register(conflictingUnit), conflictingUnit);
 		}
 		branchingHeuristic.resetActivity();
-		dbgDecisionCount = 0;
-		qualityRestartsThisShot = 0;
 		if (assignment instanceof TrailAssignment) {
 			((TrailAssignment) assignment).newShot();
 		}
@@ -420,18 +415,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 
 	private void getNoGoodsFromGrounderAndIngest() {
 		Map<Integer, NoGood> obtained = grounder.getNoGoods(assignment);
-		if (Boolean.getBoolean("alpha.debug.units")) {
-			for (Map.Entry<Integer, NoGood> e : obtained.entrySet()) {
-				String text = atomStore.noGoodToString(e.getValue());
-				String watch = System.getProperty("alpha.debug.watchAtom");
-				if (watch != null && text.contains(watch) && e.getValue().size() <= 3) {
-					System.err.println("INGEST watched id=" + e.getKey() + " " + text + " type=" + e.getValue().getType() + " dl=" + assignment.getDecisionLevel());
-				}
-				if (e.getValue().size() == 1) {
-					System.err.println("INGEST unit id=" + e.getKey() + " " + atomStore.noGoodToString(e.getValue()) + " type=" + e.getValue().getType() + " dl=" + assignment.getDecisionLevel());
-				}
-			}
-		}
 		if (!ingest(obtained)) {
 			searchState.isSearchSpaceCompletelyExplored = true;
 		}
@@ -441,16 +424,11 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	private long dbgAfterClosing;
 	private long dbgMbtBacktracks;
 	/**
-	 * Luby restarts with this unit (in conflicts; 0 = off). By default they apply only in shots that start with a
-	 * stored answer set of an earlier shot, whose truth values are then the preferred ones after every restart.
+	 * Luby restart unit in conflicts. Restarts apply only in shots that start with a stored answer set of an
+	 * earlier shot, whose truth values are then the preferred ones after every restart.
 	 */
-	private static final int RESTART_UNIT = Integer.getInteger("alpha.solver.restartUnit", 64);
-	private static final boolean RESTART_ALWAYS = Boolean.getBoolean("alpha.solver.restartAlways");
-	private static final boolean RESTART_MIXED = "mixed".equals(System.getProperty("alpha.solver.restartMode"));
-	private long lbdFast;   // 32.32 fixed point exponential moving averages of the LBD of learned nogoods
-	private long lbdSlow;
+	private static final int RESTART_UNIT = 64;
 	private long dbgRestarts;
-	private long qualityRestartsThisShot;
 	private long conflictsSinceRestart;
 	private int restartIndex = 1;
 
@@ -511,22 +489,28 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	private void provideAnswerSet(Consumer<? super AnswerSet> action) {
 		// NOTE: If we would do optimization, we would now have a guaranteed upper bound.
 		AnswerSet as = translate(assignment.getTrueAssignments());
-		if (Boolean.getBoolean("alpha.debug.conflictStats")) {
-			if (assignment instanceof TrailAssignment) {
-				System.out.println("  CANDIDATES tried=" + ((TrailAssignment) assignment).statCandidatesTried + " dismissed=" + ((TrailAssignment) assignment).statCandidatesDismissed + " (cumulative)");
-			}
-			System.out.println("  CONFLICTS total=" + dbgConflicts + " afterClosing=" + dbgAfterClosing + " mbtBacktracks=" + dbgMbtBacktracks + " restarts=" + dbgRestarts);
-			dbgRestarts = 0;
-			dbgConflicts = 0;
-			dbgAfterClosing = 0;
-			dbgMbtBacktracks = 0;
-		}
-		if (!"off".equals(TrailAssignment.MODEL_GUIDANCE) && assignment instanceof TrailAssignment) {
+		printConflictStats("answer set");
+		if (assignment instanceof TrailAssignment) {
 			((TrailAssignment) assignment).captureModelPhases();
 		}
 		LOGGER.debug("Answer-Set found: {}", as);
 		action.accept(as);
 		logStats();
+	}
+
+	private static final boolean CONFLICT_STATS = Boolean.getBoolean("alpha.debug.conflictStats");
+
+	/** {@code -Dalpha.debug.conflictStats=true}: search counters since the last answer set / exhausted search. */
+	private void printConflictStats(String event) {
+		if (!CONFLICT_STATS) {
+			return;
+		}
+		System.out.println("  CONFLICTS (" + event + ") total=" + dbgConflicts + " afterClosing=" + dbgAfterClosing
+				+ " mbtBacktracks=" + dbgMbtBacktracks + " restarts=" + dbgRestarts);
+		dbgRestarts = 0;
+		dbgConflicts = 0;
+		dbgAfterClosing = 0;
+		dbgMbtBacktracks = 0;
 	}
 
 	private void backtrackFromMBTsRemaining() {
@@ -555,8 +539,8 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 				// The nogood is violated at decision level 0 and was NOT added to the store. If it is a structural
 				// nogood (reached here from ingest/fixContradiction), a warm reset would continue without it and
 				// later shots would return spurious answer sets; the remaining nogoods of the ingested batch are
-				// not in the store either. This is a level-0 conflict like the others: force a session rebuild.
-				endedInDecisionLevelZeroConflict = true;
+				// not in the store either. The session keeps the solver; the nogood is deferred to the next search.
+				deferNoGood(noGoodId, noGood);
 				return false;
 			}
 			choiceManager.backjump(backjumpLevel);
@@ -564,9 +548,9 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 				if (assignment.getDecisionLevel() == 0) {
 					// Backjumping to level 0 replayed out-of-order level-0 literals (assigned while the search was
 					// deeper, e.g. from lazily grounded rule instances) and they conflict among themselves: the
-					// program is unsatisfiable resp. the search space is exhausted. Same terminal state as a
-					// level-0 conflict found by conflict analysis, so the session must rebuild before the next shot.
-					endedInDecisionLevelZeroConflict = true;
+					// program is unsatisfiable resp. the search space is exhausted. The nogood is deferred to the
+					// next search, as for any level-0 conflict.
+					deferNoGood(noGoodId, noGood);
 					return false;
 				}
 				throw  oops("Violated NoGood after backtracking.");
@@ -588,9 +572,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 
 		LOGGER.debug("Analysis result: {}", analysisResult);
 		if (analysisResult == UNSAT) {
-			// Halt if unsatisfiable. Terminal conflict is at decision level 0 (analyzeConflict returns UNSAT
-			// only then), so the session must rebuild rather than warm-reset before the next shot.
-			endedInDecisionLevelZeroConflict = true;
+			// Halt if unsatisfiable. Terminal conflict is at decision level 0 (analyzeConflict returns UNSAT only then).
 			return false;
 		}
 
@@ -613,12 +595,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			learnedNoGood.setRetractionDeps(analysisResult.retractionDeps);
 		}
 		int noGoodId = grounder.register(learnedNoGood);
-		if (RESTART_MIXED && analysisResult.lbd != LBD_NO_VALUE) {
-			lbdFast -= lbdFast >> 5;
-			lbdFast += (long) analysisResult.lbd << (32 - 5);
-			lbdSlow -= lbdSlow >> 14;
-			lbdSlow += (long) analysisResult.lbd << (32 - 14);
-		}
 		return addAndBackjumpIfNecessary(noGoodId, learnedNoGood, analysisResult.lbd);
 	}
 
@@ -654,6 +630,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		return true;
 	}
 
+
 	private NoGood noGoodFromJustificationReasons(int atomToJustify, Set<Literal> reasonsForUnjustified) {
 		// Turn the justification into a NoGood.
 		int[] reasons = new int[reasonsForUnjustified.size() + 1];
@@ -669,7 +646,23 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		// preserve the sound learned nogoods (drop only the foundedness-tainted subset) instead of dropping N_l
 		// wholesale. In batch (single shot) nothing is ever purged, so the tag only affects lifecycle.
 		statJustification++;
+		if (foundednessCondition != null) {
+			// Closed-world retention: a foundedness nogood stays valid until a fact over a predicate
+			// that can give support (one occurring in a head-bearing rule) is added; retraction only removes
+			// support. Keep it as a droppable nogood carrying that condition instead of purging it every shot.
+			NoGood conditional = NoGood.learnt(reasons);
+			conditional.setRetractionDeps((java.util.BitSet) foundednessCondition.clone());
+			conditional.markConditionalCompletion();
+			return conditional;
+		}
 		return NoGood.transientNoGood(reasons);
+	}
+
+	private java.util.BitSet foundednessCondition;
+
+	/** Closed-world retention: see {@link #noGoodFromJustificationReasons}. */
+	public void setFoundednessCondition(java.util.BitSet supportPredicates) {
+		this.foundednessCondition = supportPredicates;
 	}
 
 	private boolean treatConflictAfterClosing(Antecedent violatedNoGood) {
@@ -787,6 +780,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		return assignment.getDecisionLevel() != 0;
 	}
 
+
 	private boolean ingest(Map<Integer, NoGood> obtained) {
 		assignment.growForMaxAtomId();
 		int maxAtomId = atomStore.getMaxAtomId();
@@ -800,16 +794,25 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		while ((entry = noGoodsToAdd.poll()) != null) {
 			if (NoGood.UNSAT.equals(entry.getValue())) {
 				// Empty NoGood cannot be satisfied, program is unsatisfiable (unconditionally, i.e. at dl 0).
-				endedInDecisionLevelZeroConflict = true;
+				deferNoGood(entry.getKey(), entry.getValue());
+				deferRemaining(noGoodsToAdd);
 				return false;
 			}
 
 			final ConflictCause conflictCause = store.add(entry.getKey(), entry.getValue(), Integer.MAX_VALUE);
 			if (conflictCause != null && !fixContradiction(entry, conflictCause)) {
+				deferNoGood(entry.getKey(), entry.getValue());
+				deferRemaining(noGoodsToAdd);
 				return false;
 			}
 		}
 		return true;
+	}
+
+	private void deferRemaining(LinkedList<Map.Entry<Integer, NoGood>> remaining) {
+		for (Map.Entry<Integer, NoGood> rest : remaining) {
+			deferNoGood(rest.getKey(), rest.getValue());
+		}
 	}
 
 	/**
@@ -825,8 +828,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		GroundConflictNoGoodLearner.ConflictAnalysisResult conflictAnalysisResult = learner.analyzeConflictFromAddingNoGood(conflictCause.getAntecedent());
 		if (conflictAnalysisResult == UNSAT) {
 			// Adding a nogood contradicted the decision-level-0 assignment (e.g. a fact/constraint conflicting
-			// at the root). Mark the shot so the session rebuilds rather than warm-resets before the next.
-			endedInDecisionLevelZeroConflict = true;
+			// at the root).
 			return false;
 		}
 		branchingHeuristic.analyzedConflict(conflictAnalysisResult);
@@ -847,14 +849,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		choiceManager.updateAssignments();
 
 		// Hint: for custom heuristics, evaluate them here and pick a value if the heuristics suggests one.
-		// EXPERIMENT (previous-model guidance): before asking the heuristic, re-take the choices that were true in
+		// Previous-answer-set guidance: before asking the heuristic, re-take the choices that were true in
 		// the previous answer set, as far as they are open choices now. Purely a branching order: nothing is pruned.
 		if (assignment instanceof TrailAssignment) {
 			TrailAssignment trail = (TrailAssignment) assignment;
-			if (trail.consumeRestartRequest() && assignment.getDecisionLevel() > 0) {
-				choiceManager.backjump(0);
-				return true;
-			}
 			int candidate;
 			while ((candidate = trail.nextModelTrueAtom()) != -1) {
 				if (!assignment.isAssigned(candidate) && choiceManager.isActiveChoiceAtom(candidate)) {
@@ -871,16 +869,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			LOGGER.debug("Branching heuristic chose literal {}", atomStore.literalToString(literal));
 		}
 
-		if (DECISION_LOG > 0 && dbgDecisionCount < DECISION_LOG) {
-			dbgDecisionCount++;
-			System.out.println("DECISION " + dbgDecisionCount + " dl=" + assignment.getDecisionLevel() + " " + atomStore.literalToString(literal));
-		}
 		choiceManager.choose(new Choice(literal, false));
 		return true;
 	}
 
-	private static final int DECISION_LOG = Integer.getInteger("alpha.debug.decisionLog", 0);
-	private int dbgDecisionCount;
 	
 	@Override
 	public int getNumberOfChoices() {

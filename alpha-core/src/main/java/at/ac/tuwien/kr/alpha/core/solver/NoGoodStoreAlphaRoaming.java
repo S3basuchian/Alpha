@@ -322,24 +322,22 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 				learnedNoGoodDeletion.inspectLearnedNoGoods().size() + learnedBinaryNoGoods.size() + learnedUnaryNoGoods.size()};
 	}
 
-	/** EXPERIMENT: re-force the kept learned unit nogoods at level 0 after the trail was cleared. */
-	@Override
-	public void reassertLearnedUnits() {
-		for (NoGood unit : new ArrayList<>(learnedUnaryNoGoods)) {
-			addUnary(unit);
-		}
-	}
-
 	/**
 	 * Re-assert the given unit (size-1) nogoods at decision level 0. Used by the in-place retraction path
 	 * after {@link WritableAssignment#clear()} to re-force the surviving facts, which re-triggers
 	 * propagation of their structural consequences.
 	 */
 	@Override
-	public void reassertUnits(Collection<NoGood> units) {
+	public List<NoGood> reassertUnits(Collection<NoGood> units) {
+		// A unit that contradicts the units re-asserted before it is not assigned; it is returned so the solver can
+		// add it through its ordinary ingest path at the start of the next search, where the conflict is analysed.
+		List<NoGood> conflicting = new ArrayList<>();
 		for (NoGood unit : units) {
-			addUnary(unit);
+			if (addUnary(unit) != null) {
+				conflicting.add(unit);
+			}
 		}
+		return conflicting;
 	}
 
 	@Override
@@ -352,6 +350,7 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 			removeFromWatches(wng);
 		}
 		enumerationWatchedNoGoods.clear();
+		learnedNoGoodDeletion.clearTransientLearned();
 		for (NoGood binary : enumerationBinaryNoGoods) {
 			binaryWatches[binary.getLiteral(0)].removeOrdinaryNoGood(binary.getLiteral(1));
 			binaryWatches[binary.getLiteral(1)].removeOrdinaryNoGood(binary.getLiteral(0));
@@ -411,6 +410,13 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 					removeFromWatches(found);
 				}
 			}
+		}
+	}
+
+	/** Tainted learned nogoods that {@link LearnedNoGoodDeletion} already detached: no longer to be purged. */
+	void forgetTransientWatched(java.util.Set<WatchedNoGood> deleted) {
+		if (!deleted.isEmpty()) {
+			enumerationWatchedNoGoods.removeIf(deleted::contains);
 		}
 	}
 
@@ -660,6 +666,12 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		// Record for between-shot removal if this NoGood blocks an already-found answer set.
 		if (noGood.getType() == Type.TRANSIENT) {
 			enumerationWatchedNoGoods.add(wng);
+			// A tainted learned resolvent is still a learned nogood within its shot: let the activity/LBD
+			// deletion manage it, else these pile up unboundedly in a long shot and slow propagation.
+			if (noGood.isTaintedLearned()) {
+				wng.setLBD(lbd);
+				learnedNoGoodDeletion.recordTransientLearned(wng);
+			}
 		}
 
 		if (wng.getAlphaPointer() == -1 && noGood.hasHead()) {
@@ -1086,8 +1098,8 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		public Antecedent instantiateAntecedent(int impliedLiteral) {
 			// Propagation passes the stored other-literal; a conflict passes its negation. Check both so the
 			// flag is correct in either case (worst case an over-approximation, which stays sound).
-			boolean fromTransient = enumerationOtherLiterals.contains(impliedLiteral)
-					|| enumerationOtherLiterals.contains(negateLiteral(impliedLiteral));
+			boolean fromTransient = !enumerationOtherLiterals.isEmpty() && (enumerationOtherLiterals.contains(impliedLiteral)
+					|| enumerationOtherLiterals.contains(negateLiteral(impliedLiteral)));
 			java.util.BitSet deps = learnedOtherDeps.isEmpty() ? null
 					: RetractionDeps.union(learnedOtherDeps.get(impliedLiteral), learnedOtherDeps.get(negateLiteral(impliedLiteral)));
 			return new BinaryAntecedent(impliedLiteral, forLiteral, fromTransient, deps);

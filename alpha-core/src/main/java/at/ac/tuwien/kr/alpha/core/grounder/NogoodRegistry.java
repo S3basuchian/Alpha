@@ -30,12 +30,6 @@ public class NogoodRegistry {
 				int noGoodId = ID_GENERATOR.getNextId();
 				registeredIdentifiers.put(noGood, noGoodId);
 				difference.put(noGoodId, noGood);
-			} else if (Boolean.getBoolean("alpha.debug.registryDedup")) {
-				for (Map.Entry<NoGood, Integer> e : registeredIdentifiers.entrySet()) {
-					if (e.getKey().equals(noGood)) {
-						System.err.println("DEDUP grounded " + noGood + " (" + noGood.getType() + ") against id " + e.getValue() + " of type " + e.getKey().getType());
-					}
-				}
 			}
 		}
 	}

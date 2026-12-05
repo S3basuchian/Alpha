@@ -102,27 +102,26 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	 */
 	private boolean[] taintedAtLevelZero;
 	/**
-	 * EXPERIMENT (previous-model guidance, {@code -Dalpha.session.modelGuidance=always|first}): the truth value each
-	 * atom had in the last answer set found (0 = unknown, 1 = true, 2 = false). Survives {@link #clear()}, so the next
-	 * shot can try the previous answer set first. {@code first}: only until the shot's first conflict.
-	 */
-	public static final String MODEL_GUIDANCE = System.getProperty("alpha.session.modelGuidance", "phase");
-	/**
+	 * Previous-answer-set guidance (AlphaInc session behaviour). The answer set of the last shot is stored and,
+	 * from the next shot on, (1) its true choices are re-taken first, until the shot's first conflict, and (2) the
+	 * branching heuristic prefers TRUE for every atom that was true in it, also after restarts. Purely a branching
+	 * order: nothing is pruned.
+	 *
 	 * True from the first shot boundary at which an answer set of an earlier shot is stored. Only then does the
-	 * previous answer set steer the search (replay, preferred truth values) and only then does the solver restart,
-	 * so a solver that never crosses a shot boundary (plain Alpha, a rebuilt session) behaves as before.
+	 * previous answer set steer the search and only then does the solver restart, so a solver that never crosses a
+	 * shot boundary (plain Alpha, a rebuilt session) behaves exactly as before.
 	 */
 	private boolean previousShotModelAvailable;
 	private boolean modelCaptured;
+	/** Per atom: its truth value in the last answer set found (0 = unknown, 1 = true, 2 = false). */
+	private byte[] modelPhase = new byte[0];
+	private int[] modelTrueAtoms = new int[0];
+	private int modelCursor;
+	private boolean replayActive = true;
 
 	public boolean hasPreviousShotModel() {
 		return previousShotModelAvailable;
 	}
-	private byte[] modelPhase = new byte[0];
-	private boolean modelGuidanceActive = !"off".equals(MODEL_GUIDANCE);
-
-	private int[] modelTrueAtoms = new int[0];
-	private int modelCursor;
 
 	public void captureModelPhases() {
 		modelCaptured = true;
@@ -139,106 +138,36 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			}
 		}
 		modelTrueAtoms = Arrays.copyOf(trueAtoms, n);
-		if (modelPool.isEmpty() || !Arrays.equals(modelPool.get(0), modelTrueAtoms)) {
-			modelPool.add(0, modelTrueAtoms);
-			if (modelPool.size() > MODEL_POOL) {
-				modelPool.remove(modelPool.size() - 1);
-			}
-		}
 	}
 
 	/**
-	 * Mode {@code check}: the last {@code -Dalpha.session.modelPool} (default 1) distinct answer sets, newest first.
-	 * At the start of a shot each is tried in turn: its true choices are re-taken; at the first conflict the
-	 * candidate is dismissed, the solver returns to level 0 and the next candidate is tried. When none is left the
-	 * normal search starts from level 0.
-	 */
-	private static final int MODEL_POOL = Integer.getInteger("alpha.session.modelPool", 1);
-	private static final boolean CHECK_MODE = "check".equals(MODEL_GUIDANCE);
-	private final java.util.ArrayList<int[]> modelPool = new java.util.ArrayList<>();
-	private int poolIndex;
-	public long statCandidatesDismissed;
-	public long statCandidatesTried;
-
-	/**
-	 * The next atom that was true in the previous answer set, in a fixed order, or -1 when guidance is off or
-	 * exhausted. The caller checks whether it is an open choice; each atom is offered once per shot.
+	 * The next atom that was true in the previous answer set, in a fixed order, or -1 when there is none or the
+	 * replay has stopped. The caller checks whether it is an open choice; each atom is offered once per shot.
 	 */
 	public int nextModelTrueAtom() {
-		if (CHECK_MODE) {
-			if (!modelGuidanceActive || poolIndex >= modelPool.size()) {
-				return -1;
-			}
-			int[] candidate = modelPool.get(poolIndex);
-			if (modelCursor == 0) {
-				statCandidatesTried++;
-			}
-			return modelCursor < candidate.length ? candidate[modelCursor++] : -1;
-		}
-		if (!previousShotModelAvailable || !modelGuidanceActive || modelCursor >= modelTrueAtoms.length) {
+		if (!previousShotModelAvailable || !replayActive || modelCursor >= modelTrueAtoms.length) {
 			return -1;
 		}
 		return modelTrueAtoms[modelCursor++];
 	}
 
-	/** @return 0 if there is no guidance for the atom, 1 for true, 2 for false. */
-	public int getModelPhase(int atom) {
-		return modelGuidanceActive && atom < modelPhase.length ? modelPhase[atom] : 0;
-	}
-
-	/**
-	 * Modes {@code phase} / {@code phase2}: after the replay has stopped, the heuristic still prefers the truth value
-	 * of the previous answer set ({@code phase}: only for atoms that were true; {@code phase2}: both values).
-	 * @return 0 for no preference, 1 for true, 2 for false.
-	 */
+	/** @return 1 if the atom was true in the previous answer set (prefer TRUE), else 0 (no preference). */
 	public int getPreferredPhase(int atom) {
-		if (!previousShotModelAvailable || !MODEL_GUIDANCE.startsWith("phase") || atom >= modelPhase.length) {
+		if (!previousShotModelAvailable || atom >= modelPhase.length) {
 			return 0;
 		}
-		byte phase = modelPhase[atom];
-		return phase == 2 && !"phase2".equals(MODEL_GUIDANCE) ? 0 : phase;
+		return modelPhase[atom] == 1 ? 1 : 0;
 	}
 
-	private boolean restartRequested;
-
+	/** The replay of the previous answer set stops at the shot's first conflict. */
 	public void conflictOccurred() {
-		if ("first".equals(MODEL_GUIDANCE) || MODEL_GUIDANCE.startsWith("phase")) {
-			modelGuidanceActive = false;
-		} else if ("restart".equals(MODEL_GUIDANCE)) {
-			// The previous answer set does not fit any more: stop guiding and let the search start over from
-			// level 0 (keeping what was learned), instead of continuing below the guided prefix.
-			restartRequested = modelGuidanceActive;
-			modelGuidanceActive = false;
-		} else if ("always".equals(MODEL_GUIDANCE)) {
-			modelCursor = 0;
-		}
-		if (CHECK_MODE && poolIndex >= modelPool.size()) {
-			modelGuidanceActive = false;
-		}
-		if (CHECK_MODE && modelGuidanceActive) {
-			// Dismiss the current candidate; back to level 0 for the next one (or for the normal search).
-			statCandidatesDismissed++;
-			poolIndex++;
-			modelCursor = 0;
-			restartRequested = true;
-			if (poolIndex >= modelPool.size()) {
-				modelGuidanceActive = false;
-			}
-		}
-	}
-
-	public boolean consumeRestartRequest() {
-		boolean requested = restartRequested;
-		restartRequested = false;
-		return requested;
+		replayActive = false;
 	}
 
 	public void newShot() {
 		previousShotModelAvailable = modelCaptured;
-		poolIndex = 0;
 		modelCursor = 0;
-		restartRequested = false;
-		modelGuidanceActive = !"off".equals(MODEL_GUIDANCE);
+		replayActive = true;
 	}
 
 	/** EXPERIMENT (selective retention): per atom assigned at level 0, the units its derivation relied on. */
@@ -567,20 +496,28 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		return conflictCause;
 	}
 
-	/**
-	 * @return whether the given antecedent makes a level-0 assignment of {@code atom} shot-local: it is a transient
-	 *         nogood, the closing step, or one of its other literals is itself tainted at level 0.
-	 */
-	private boolean restsOnTransient(int atom, ThriceTruth value, Antecedent antecedent) {
-		if (antecedent == null) {
-			return false;
+	/** The full (non-shallow) antecedent of a level-0 assignment; null for none and for the closing step. */
+	private Antecedent instantiateAtLevelZero(int atom, ThriceTruth value, Antecedent antecedent) {
+		if (antecedent == null || antecedent == CLOSING_INDICATOR_ANTECEDENT) {
+			return null;
 		}
+		if (antecedent instanceof ShallowAntecedent) {
+			return ((ShallowAntecedent) antecedent).instantiateAntecedent(atomToLiteral(atom, !value.toBoolean()));
+		}
+		return antecedent;
+	}
+
+	/**
+	 * @return whether the given antecedent ({@code full} is its instantiation) makes a level-0 assignment of
+	 *         {@code atom} shot-local: it is a transient nogood, the closing step, or one of its other literals is
+	 *         itself tainted at level 0.
+	 */
+	private boolean restsOnTransientFull(int atom, Antecedent antecedent, Antecedent full) {
 		if (antecedent == CLOSING_INDICATOR_ANTECEDENT) {
 			return true;
 		}
-		Antecedent full = antecedent;
-		if (antecedent instanceof ShallowAntecedent) {
-			full = ((ShallowAntecedent) antecedent).instantiateAntecedent(atomToLiteral(atom, !value.toBoolean()));
+		if (full == null) {
+			return false;
 		}
 		if (full.fromTransient()) {
 			return true;
@@ -599,13 +536,9 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	 * relies on: the antecedent's own set (if learned), the atom itself if the antecedent is a unit nogood, and the
 	 * sets of all other reason literals (all assigned at level 0).
 	 */
-	private java.util.BitSet levelZeroDeps(int atom, ThriceTruth value, Antecedent antecedent) {
-		if (antecedent == null || antecedent == CLOSING_INDICATOR_ANTECEDENT) {
+	private java.util.BitSet levelZeroDepsFull(int atom, Antecedent full) {
+		if (full == null) {
 			return null;
-		}
-		Antecedent full = antecedent;
-		if (antecedent instanceof ShallowAntecedent) {
-			full = ((ShallowAntecedent) antecedent).instantiateAntecedent(atomToLiteral(atom, !value.toBoolean()));
 		}
 		java.util.BitSet deps = ownDeps(atom, full);
 		for (int literal : full.getReasonLiterals()) {
@@ -677,9 +610,17 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			trail[trailSize++] = atomToLiteral(atom, value.toBoolean());
 			values[atom] = (getDecisionLevel() << 2) | translateTruth(value);
 			this.impliedBy[atom] = impliedBy;
-			taintedAtLevelZero[atom] = getDecisionLevel() == 0 && restsOnTransient(atom, value, impliedBy);
-			if (RetractionDeps.TRACK) {
-				depsAtLevelZero[atom] = getDecisionLevel() == 0 ? levelZeroDeps(atom, value, impliedBy) : null;
+			if (getDecisionLevel() == 0) {
+				final Antecedent full = instantiateAtLevelZero(atom, value, impliedBy);
+				taintedAtLevelZero[atom] = restsOnTransientFull(atom, impliedBy, full);
+				if (RetractionDeps.TRACK) {
+					depsAtLevelZero[atom] = levelZeroDepsFull(atom, full);
+				}
+			} else {
+				taintedAtLevelZero[atom] = false;
+				if (RetractionDeps.TRACK) {
+					depsAtLevelZero[atom] = null;
+				}
 			}
 			// Adjust MBT counter.
 			if (value == MBT) {
@@ -720,13 +661,16 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			values[atom] = (getWeakDecisionLevel(atom) << 2) | translateTruth(TRUE);
 			// Record strong decision level.
 			strongDecisionLevels[atom] = getDecisionLevel();
-			if (getDecisionLevel() == 0 && restsOnTransient(atom, value, impliedBy)) {
-				taintedAtLevelZero[atom] = true;
-			}
-			if (RetractionDeps.TRACK && getDecisionLevel() == 0) {
-				// Both the MBT and the TRUE derivation may be relied on later; keep the union.
-				java.util.BitSet weak = getWeakDecisionLevel(atom) == 0 ? depsAtLevelZero[atom] : null;
-				depsAtLevelZero[atom] = RetractionDeps.union(weak, levelZeroDeps(atom, value, impliedBy));
+			if (getDecisionLevel() == 0) {
+				final Antecedent full = instantiateAtLevelZero(atom, value, impliedBy);
+				if (restsOnTransientFull(atom, impliedBy, full)) {
+					taintedAtLevelZero[atom] = true;
+				}
+				if (RetractionDeps.TRACK) {
+					// Both the MBT and the TRUE derivation may be relied on later; keep the union.
+					java.util.BitSet weak = getWeakDecisionLevel(atom) == 0 ? depsAtLevelZero[atom] : null;
+					depsAtLevelZero[atom] = RetractionDeps.union(weak, levelZeroDepsFull(atom, full));
+				}
 			}
 			// Adjust MBT counter.
 			mbtCount--;

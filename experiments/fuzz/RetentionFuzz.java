@@ -17,7 +17,7 @@ import at.ac.tuwien.kr.alpha.api.programs.atoms.Atom;
 
 /**
  * Differential fuzzer for selective retention of learned nogoods across fact retraction
- * (-Dalpha.session.retention=selective). One long-lived session receives random fact additions and retractions;
+ * (-Dalpha.session.retention=selective|completion|closedworld). One long-lived session receives random fact additions and retractions;
  * after every shot it is compared with a fresh solve of the same program:
  * (1) SAT/UNSAT must agree, (2) the session's first model must be an answer set of the fresh program, and
  * (3) on enumeration shots the full sets of answer sets must be equal.
@@ -332,7 +332,7 @@ public final class RetentionFuzz {
 			}
 		}
 		System.out.printf("family=%s heuristic=%s mode=%s sessions=%d comparisons=%d (enumerations %d, unsat shots %d) retractions=%d divergences=%d%n",
-				family, heuristic, System.getProperty("alpha.session.retention", "dropall"), sessions, comparisons, enumComparisons, unsatShots, retractions, divergences);
+				family, heuristic, System.getProperty("alpha.session.retention", "closedworld"), sessions, comparisons, enumComparisons, unsatShots, retractions, divergences);
 		System.out.printf("  retraction resets=%d learned-at-reset=%d dependent=%d kept=%d%n", stats[0], stats[1], stats[2], stats[3]);
 	}
 }

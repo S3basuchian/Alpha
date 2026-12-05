@@ -20,9 +20,14 @@ import java.util.List;
 class LearnedNoGoodDeletion {
 	private static final Logger LOGGER = LoggerFactory.getLogger(LearnedNoGoodDeletion.class);
 	public static final int RESET_SEQUENCE_AFTER = 20;
-	public static final int RUN_AFTER_AT_LEAST = 2000;
-	public static final int GROWTH_FACTOR = 100;
+	// Stress knob for differential fuzzing (-Dalpha.debug.deletionStress=true): run deletion after every few conflicts.
+	private static final boolean STRESS = Boolean.getBoolean("alpha.debug.deletionStress");
+	public static final int RUN_AFTER_AT_LEAST = STRESS ? 2 : 2000;
+	public static final int GROWTH_FACTOR = STRESS ? 0 : 100;
 	private final ArrayList<WatchedNoGood> learnedNoGoods = new ArrayList<>();	// List of learned NoGoods that can be removed again. Note: should only contain NoGoods of size > 2.
+	// Tainted (TRANSIENT-tagged) learned nogoods of the current shot: deletable like the above, and also purged
+	// by the store at the shot boundary (see clearTransientLearned).
+	private final ArrayList<WatchedNoGood> transientLearned = new ArrayList<>();
 	private final NoGoodStoreAlphaRoaming store;
 	private final Assignment assignment;
 	private int conflictCounter;
@@ -36,6 +41,7 @@ class LearnedNoGoodDeletion {
 
 	void reset() {
 		learnedNoGoods.clear();
+		transientLearned.clear();
 		conflictCounter = 0;
 		cleanupCounter = 0;
 		numberOfDeletedNoGoods = 0;
@@ -57,6 +63,14 @@ class LearnedNoGoodDeletion {
 		}
 	}
 
+	void recordTransientLearned(WatchedNoGood wng) {
+		transientLearned.add(wng);
+	}
+
+	void clearTransientLearned() {
+		transientLearned.clear();
+	}
+
 	void recordLearnedNoGood(WatchedNoGood learnedWatchedNoGood) {
 		learnedNoGoods.add(learnedWatchedNoGood);
 	}
@@ -76,19 +90,30 @@ class LearnedNoGoodDeletion {
 		if (cleanupCounter > RESET_SEQUENCE_AFTER) {
 			cleanupCounter = 0;
 		}
+		int deletedNoGoods = deletePass(learnedNoGoods, null);
+		if (!transientLearned.isEmpty()) {
+			java.util.Set<WatchedNoGood> deleted = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+			deletedNoGoods += deletePass(transientLearned, deleted);
+			store.forgetTransientWatched(deleted);
+		}
+		LOGGER.debug("Removed {} NoGoods from store.", deletedNoGoods);
+		this.numberOfDeletedNoGoods += deletedNoGoods;
+	}
+
+	private int deletePass(List<WatchedNoGood> list, java.util.Set<WatchedNoGood> deleted) {
 		int deletedNoGoods = 0;
-		int originalSize = learnedNoGoods.size();
+		int originalSize = list.size();
 		if (originalSize == 0) {
-			return;
+			return 0;
 		}
 		int toDeleteMax = originalSize / 2;
 		long activitySum = 0;
-		for (WatchedNoGood learnedNoGood : learnedNoGoods) {
+		for (WatchedNoGood learnedNoGood : list) {
 			activitySum += learnedNoGood.getActivity();
 		}
 		double avgActivity = (double) activitySum / originalSize;
 		double scoreThreshold = avgActivity * 1.5;
-		for (Iterator<WatchedNoGood> iterator = learnedNoGoods.iterator(); iterator.hasNext();) {
+		for (Iterator<WatchedNoGood> iterator = list.iterator(); iterator.hasNext();) {
 			WatchedNoGood learnedNoGood = iterator.next();
 			if (deletedNoGoods >= toDeleteMax) {
 				break;
@@ -100,12 +125,14 @@ class LearnedNoGoodDeletion {
 				iterator.remove();
 				store.removeFromWatches(learnedNoGood);
 				learnedNoGood.decreaseActivity();
+				if (deleted != null) {
+					deleted.add(learnedNoGood);
+				}
 				deletedNoGoods++;
 				LOGGER.trace("Removed from store the NoGood: {}", learnedNoGood);
 			}
 		}
-		LOGGER.debug("Removed {} NoGoods from store.", deletedNoGoods);
-		this.numberOfDeletedNoGoods += deletedNoGoods;
+		return deletedNoGoods;
 	}
 
 	private boolean isLocked(WatchedNoGood noGood, Assignment assignment) {
