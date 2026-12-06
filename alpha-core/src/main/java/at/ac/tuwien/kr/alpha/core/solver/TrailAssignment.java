@@ -34,6 +34,7 @@ import at.ac.tuwien.kr.alpha.core.common.IntIterator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -170,8 +171,21 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		replayActive = true;
 	}
 
-	/** EXPERIMENT (selective retention): per atom assigned at level 0, the units its derivation relied on. */
-	private java.util.BitSet[] depsAtLevelZero = new java.util.BitSet[0];
+	/*
+	 * Selective retention: the units a level-0 assignment relied on, computed LAZILY. An atom has up to two level-0
+	 * trail entries (its first assignment, and the TRUE that may upgrade an MBT). The set of an entry is its own
+	 * contribution (see ownDeps) plus, for every other reason literal, the sets of that atom's entries made BEFORE
+	 * this one: exactly what an eager computation at assignment time saw. Entries are ordered by a monotone stamp,
+	 * so the "before" edges form a DAG. Computing eagerly cost a BitSet per level-0 assignment, most never read
+	 * (Gardener W=500: 18 GB of garbage over five shots, propagation only, no conflict ever asked for one).
+	 */
+	private static final java.util.BitSet EMPTY_DEPS = new java.util.BitSet();
+	private long nextStamp = 1;
+	private long[] stampFirst = new long[0];
+	private long[] stampTrue = new long[0];
+	private Antecedent[] trueAntecedentAtZero = new Antecedent[0];
+	private java.util.BitSet[] depsFirst = new java.util.BitSet[0];	// memo; null = not computed yet
+	private java.util.BitSet[] depsTrue = new java.util.BitSet[0];
 	private ArrayList<OutOfOrderLiteral> outOfOrderLiterals = new ArrayList<>();
 	private int highestDecisionLevelContainingOutOfOrderLiterals;
 	private int[] trail = new int[0];
@@ -210,7 +224,13 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		Arrays.fill(impliedBy, null);
 		Arrays.fill(callbackUponChange, false);
 		Arrays.fill(taintedAtLevelZero, false);
-		Arrays.fill(depsAtLevelZero, null);
+		if (RetractionDeps.TRACK) {
+			Arrays.fill(stampFirst, 0);
+			Arrays.fill(stampTrue, 0);
+			Arrays.fill(trueAntecedentAtZero, null);
+			Arrays.fill(depsFirst, null);
+			Arrays.fill(depsTrue, null);
+		}
 		outOfOrderLiterals = new ArrayList<>();
 		highestDecisionLevelContainingOutOfOrderLiterals = 0;
 		Arrays.fill(trail, 0);
@@ -404,6 +424,9 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			values[atom] = 0;
 			strongDecisionLevels[atom] = -1;
 			impliedBy[atom] = null;
+			if (RetractionDeps.TRACK) {
+				forgetLevelZeroDeps(atom);
+			}
 			informCallback(atom);
 		}
 		if (removed.isEmpty()) {
@@ -531,23 +554,100 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		return false;
 	}
 
+	private void forgetLevelZeroDeps(int atom) {
+		stampFirst[atom] = 0;
+		stampTrue[atom] = 0;
+		trueAntecedentAtZero[atom] = null;
+		depsFirst[atom] = null;
+		depsTrue[atom] = null;
+	}
+
+	/** The full antecedent of one level-0 entry of {@code atom} (second = its TRUE upgrade); null if none. */
+	private Antecedent entryAntecedent(int atom, boolean second) {
+		if (second) {
+			return stampTrue[atom] == 0 ? null : instantiateAtLevelZero(atom, TRUE, trueAntecedentAtZero[atom]);
+		}
+		if (stampFirst[atom] == 0 || getWeakDecisionLevel(atom) != 0) {
+			return null;	// not assigned, or first assigned above level 0 (no level-0 derivation to rely on)
+		}
+		return instantiateAtLevelZero(atom, getTruth(atom), impliedBy[atom]);
+	}
+
 	/**
-	 * EXPERIMENT (selective retention): the units a level-0 assignment of {@code atom} through {@code antecedent}
-	 * relies on: the antecedent's own set (if learned), the atom itself if the antecedent is a unit nogood, and the
-	 * sets of all other reason literals (all assigned at level 0).
+	 * Selective retention: the units the level-0 entry of {@code atom} (second = its TRUE upgrade) relies on: the
+	 * entry's own contribution (ownDeps) and, for every other reason literal, the sets of that atom's entries made
+	 * before this one. Memoized; computed with an explicit stack (level-0 derivation chains can be millions long).
 	 */
-	private java.util.BitSet levelZeroDepsFull(int atom, Antecedent full) {
-		if (full == null) {
-			return null;
+	private java.util.BitSet entryDeps(int atom, boolean second) {
+		java.util.BitSet memo = second ? depsTrue[atom] : depsFirst[atom];
+		if (memo != null) {
+			return memo;
 		}
-		java.util.BitSet deps = ownDeps(atom, full);
-		for (int literal : full.getReasonLiterals()) {
-			int reasonAtom = atomOf(literal);
-			if (reasonAtom != atom) {
-				deps = RetractionDeps.union(deps, depsAtLevelZero[reasonAtom]);
+		final ArrayDeque<Long> stack = new ArrayDeque<>();
+		stack.push(((long) atom << 1) | (second ? 1 : 0));
+		while (!stack.isEmpty()) {
+			final long node = stack.peek();
+			final int a = (int) (node >>> 1);
+			final boolean sec = (node & 1) != 0;
+			if ((sec ? depsTrue[a] : depsFirst[a]) != null) {
+				stack.pop();
+				continue;
 			}
+			final Antecedent full = entryAntecedent(a, sec);
+			if (full == null) {
+				setEntryDeps(a, sec, EMPTY_DEPS);
+				stack.pop();
+				continue;
+			}
+			final long stamp = sec ? stampTrue[a] : stampFirst[a];
+			// First pass: push every earlier entry of a reason atom that is not computed yet.
+			boolean ready = true;
+			for (int literal : full.getReasonLiterals()) {
+				final int r = atomOf(literal);
+				if (r == a) {
+					continue;
+				}
+				if (stampFirst[r] == 0 || stampFirst[r] >= stamp) {
+					// A level-0 antecedent's reasons are assigned before it and stay assigned (unassignment at level 0
+					// removes closed prefix sets only); anything else would lose dependencies silently.
+					throw oops("Level-0 reason atom " + r + " of atom " + a + " has no earlier entry");
+				}
+				if (depsFirst[r] == null) {
+					stack.push((long) r << 1);
+					ready = false;
+				}
+				if (stampTrue[r] != 0 && stampTrue[r] < stamp && depsTrue[r] == null) {
+					stack.push(((long) r << 1) | 1);
+					ready = false;
+				}
+			}
+			if (!ready) {
+				continue;
+			}
+			// Second pass: all inputs are memoized.
+			java.util.BitSet deps = ownDeps(a, full);
+			for (int literal : full.getReasonLiterals()) {
+				final int r = atomOf(literal);
+				if (r == a) {
+					continue;
+				}
+				deps = RetractionDeps.union(deps, depsFirst[r]);
+				if (stampTrue[r] != 0 && stampTrue[r] < stamp) {
+					deps = RetractionDeps.union(deps, depsTrue[r]);
+				}
+			}
+			setEntryDeps(a, sec, deps == null ? EMPTY_DEPS : deps);
+			stack.pop();
 		}
-		return deps;
+		return second ? depsTrue[atom] : depsFirst[atom];
+	}
+
+	private void setEntryDeps(int atom, boolean second, java.util.BitSet deps) {
+		if (second) {
+			depsTrue[atom] = deps;
+		} else {
+			depsFirst[atom] = deps;
+		}
 	}
 
 	/**
@@ -569,7 +669,14 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 
 	/** EXPERIMENT (selective retention): units the level-0 assignment of the atom relies on (null = none). */
 	public java.util.BitSet getDepsAtLevelZero(int atom) {
-		return depsAtLevelZero[atom];
+		if (!RetractionDeps.TRACK || values[atom] == 0) {
+			return null;
+		}
+		java.util.BitSet deps = entryDeps(atom, false);
+		if (stampTrue[atom] != 0) {
+			deps = RetractionDeps.union(deps, entryDeps(atom, true));
+		}
+		return deps == null || deps.isEmpty() ? null : deps;
 	}
 
 	/**
@@ -613,14 +720,12 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			if (getDecisionLevel() == 0) {
 				final Antecedent full = instantiateAtLevelZero(atom, value, impliedBy);
 				taintedAtLevelZero[atom] = restsOnTransientFull(atom, impliedBy, full);
-				if (RetractionDeps.TRACK) {
-					depsAtLevelZero[atom] = levelZeroDepsFull(atom, full);
-				}
 			} else {
 				taintedAtLevelZero[atom] = false;
-				if (RetractionDeps.TRACK) {
-					depsAtLevelZero[atom] = null;
-				}
+			}
+			if (RetractionDeps.TRACK) {
+				forgetLevelZeroDeps(atom);
+				stampFirst[atom] = nextStamp++;
 			}
 			// Adjust MBT counter.
 			if (value == MBT) {
@@ -667,9 +772,10 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 					taintedAtLevelZero[atom] = true;
 				}
 				if (RetractionDeps.TRACK) {
-					// Both the MBT and the TRUE derivation may be relied on later; keep the union.
-					java.util.BitSet weak = getWeakDecisionLevel(atom) == 0 ? depsAtLevelZero[atom] : null;
-					depsAtLevelZero[atom] = RetractionDeps.union(weak, levelZeroDepsFull(atom, full));
+					// Both the MBT and the TRUE derivation may be relied on later; getDepsAtLevelZero unions them.
+					trueAntecedentAtZero[atom] = impliedBy;
+					stampTrue[atom] = nextStamp++;
+					depsTrue[atom] = null;
 				}
 			}
 			// Adjust MBT counter.
@@ -833,7 +939,13 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		impliedBy = Arrays.copyOf(impliedBy, newCapacity);
 		callbackUponChange = Arrays.copyOf(callbackUponChange, newCapacity);
 		taintedAtLevelZero = Arrays.copyOf(taintedAtLevelZero, newCapacity);
-		depsAtLevelZero = Arrays.copyOf(depsAtLevelZero, newCapacity);
+		if (RetractionDeps.TRACK) {
+			stampFirst = Arrays.copyOf(stampFirst, newCapacity);
+			stampTrue = Arrays.copyOf(stampTrue, newCapacity);
+			trueAntecedentAtZero = Arrays.copyOf(trueAntecedentAtZero, newCapacity);
+			depsFirst = Arrays.copyOf(depsFirst, newCapacity);
+			depsTrue = Arrays.copyOf(depsTrue, newCapacity);
+		}
 		trail = Arrays.copyOf(trail, newCapacity * 2);	// Trail has at most 2 assignments (MBT+TRUE) for each atom.
 	}
 

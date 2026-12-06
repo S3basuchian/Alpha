@@ -75,7 +75,8 @@ public final class IncrementalColoringBenchmark {
 	/**
 	 * Edit rotation ({@code -Dcoloring.rotation=...}): {@code mix} (default) cycles grow / add-edge / retract /
 	 * constrain; {@code grow} is pure pendant growth (monotone, never invalidates the current colouring);
-	 * {@code rotate} retracts one edge and adds one new edge per shot.
+	 * {@code rotate} retracts {@code k} edges and adds {@code k} new edges per shot ({@code -Dcoloring.rotatePerShot=k},
+	 * default 1).
 	 */
 	private static final String ROTATION = System.getProperty("coloring.rotation", "mix");
 
@@ -86,6 +87,12 @@ public final class IncrementalColoringBenchmark {
 	 * {@code -Dreach.edgesPerShot}). Only affects grow-slot shots; other rotation slots are unchanged.
 	 */
 	private static final int GROW_PER_SHOT = Math.max(1, Integer.getInteger("coloring.growPerShot", 1));
+
+	/**
+	 * {@code -Dcoloring.rotatePerShot=k} (default 1): how many edges a {@code rotate} shot retracts and how many new ones
+	 * it adds. With k=1 the random choices are exactly those of the single-edge rotation, so its seeds reproduce.
+	 */
+	private static final int ROTATE_PER_SHOT = Math.max(1, Integer.getInteger("coloring.rotatePerShot", 1));
 
 	public static void main(String[] args) {
 		if (args.length < 3 || args.length > 5) {
@@ -254,9 +261,7 @@ public final class IncrementalColoringBenchmark {
 			// Commit the op's effect to the running graph/constraint state.
 			numV = op.newNumV;
 			edgeKeys.addAll(op.edgeKeysAdded);
-			if (op.edgeKeyRemoved != null) {
-				edgeKeys.remove(op.edgeKeyRemoved);
-			}
+			edgeKeys.removeAll(op.edgeKeysRemoved);
 			if (op.constraintAdded != null) {
 				forbidden.add(op.forbiddenLit);
 				constraintCount++;
@@ -265,8 +270,8 @@ public final class IncrementalColoringBenchmark {
 			for (String f : op.factsAdded) {
 				session.add(f);
 			}
-			if (op.factRemoved != null) {
-				session.removeFacts(op.factRemoved);
+			if (!op.factsRemoved.isEmpty()) {
+				session.removeFacts(String.join("", op.factsRemoved));
 			}
 			if (op.constraintAdded != null) {
 				session.add(op.constraintAdded);
@@ -315,9 +320,7 @@ public final class IncrementalColoringBenchmark {
 			if (shot >= 2) {
 				Op op = ops.get(shot - 2);
 				facts.addAll(op.factsAdded);
-				if (op.factRemoved != null) {
-					facts.remove(op.factRemoved);
-				}
+				facts.removeAll(op.factsRemoved);
 				if (op.constraintAdded != null) {
 					constraints.add(op.constraintAdded);
 				}
@@ -364,30 +367,40 @@ public final class IncrementalColoringBenchmark {
 					}
 				}
 				return grow(numV, rnd);
-			case 4: // edge rotation: retract one existing edge and add one new edge in the same shot
+			case 4: { // edge rotation: retract ROTATE_PER_SHOT existing edges and add as many new ones in the same shot
 				if (edgeKeys.isEmpty()) {
 					return grow(numV, rnd);
 				}
 				List<String> rotKeys = new ArrayList<>(edgeKeys);
-				String outKey = rotKeys.get(rnd.nextInt(rotKeys.size()));
-				for (int tries = 0; tries < 200; tries++) {
-					int a = 1 + rnd.nextInt(numV);
-					int b = 1 + rnd.nextInt(numV);
-					if (a == b) {
-						continue;
-					}
-					int lo = Math.min(a, b);
-					int hi = Math.max(a, b);
-					String key = lo + "," + hi;
-					if (!edgeKeys.contains(key)) {
-						String[] ab = outKey.split(",");
-						List<String> added = new ArrayList<>();
-						added.add(edgeFact(lo, hi));
-						return new Op("rotate", added, edgeFact(Integer.parseInt(ab[0]), Integer.parseInt(ab[1])),
-								List.of(key), outKey, null, null, numV);
+				List<String> outKeys = new ArrayList<>();
+				while (outKeys.size() < ROTATE_PER_SHOT && !rotKeys.isEmpty()) {
+					outKeys.add(rotKeys.remove(rnd.nextInt(rotKeys.size())));
+				}
+				List<String> inKeys = new ArrayList<>();
+				for (int n = 0; n < outKeys.size(); n++) {
+					for (int tries = 0; tries < 200; tries++) {
+						int a = 1 + rnd.nextInt(numV);
+						int b = 1 + rnd.nextInt(numV);
+						if (a == b) {
+							continue;
+						}
+						String key = Math.min(a, b) + "," + Math.max(a, b);
+						if (!edgeKeys.contains(key) && !inKeys.contains(key)) {
+							inKeys.add(key);
+							break;
+						}
 					}
 				}
-				return Op.retract(outKey, numV);
+				List<String> added = new ArrayList<>();
+				for (String key : inKeys) {
+					added.add(keyFact(key));
+				}
+				List<String> removed = new ArrayList<>();
+				for (String key : outKeys) {
+					removed.add(keyFact(key));
+				}
+				return new Op(inKeys.isEmpty() ? "retract" : "rotate", added, removed, inKeys, outKeys, null, null, numV);
+			}
 			case 2: // retract an existing edge
 				if (edgeKeys.isEmpty()) {
 					return grow(numV, rnd);
@@ -447,7 +460,7 @@ public final class IncrementalColoringBenchmark {
 			facts.add(edgeFact(nb, nv));
 			keys.add(nb + "," + nv);
 		}
-		return new Op("grow", facts, null, keys, null, null, null, numV + g);
+		return new Op("grow", facts, List.of(), keys, List.of(), null, null, numV + g);
 	}
 
 	/** Map each vertex (its term, as a string) to the colour predicate {@code c1..c5} it currently holds. */
@@ -465,6 +478,12 @@ public final class IncrementalColoringBenchmark {
 			}
 		}
 		return m;
+	}
+
+	/** The edge fact of a "lo,hi" key. */
+	private static String keyFact(String key) {
+		String[] ab = key.split(",");
+		return edgeFact(Integer.parseInt(ab[0]), Integer.parseInt(ab[1]));
 	}
 
 	private static String edgeFact(int lo, int hi) {
@@ -539,20 +558,20 @@ public final class IncrementalColoringBenchmark {
 	private static final class Op {
 		final String label;
 		final List<String> factsAdded;    // facts to add this shot (may be empty)
-		final String factRemoved;         // edge fact to remove, or null
+		final List<String> factsRemoved;  // edge facts to remove this shot (may be empty)
 		final List<String> edgeKeysAdded; // "lo,hi" keys added to the edge set (may be empty; >1 for multi-grow)
-		final String edgeKeyRemoved;      // "lo,hi" removed from the edge set, or null
+		final List<String> edgeKeysRemoved; // "lo,hi" keys removed from the edge set (may be empty)
 		final String constraintAdded;     // constraint text to add, or null
 		final String forbiddenLit;        // "cK(v)" forbidden by the constraint, or null
 		final int newNumV;                // vertex count after this edit
 
-		Op(String label, List<String> factsAdded, String factRemoved, List<String> edgeKeysAdded,
-				String edgeKeyRemoved, String constraintAdded, String forbiddenLit, int newNumV) {
+		Op(String label, List<String> factsAdded, List<String> factsRemoved, List<String> edgeKeysAdded,
+				List<String> edgeKeysRemoved, String constraintAdded, String forbiddenLit, int newNumV) {
 			this.label = label;
 			this.factsAdded = factsAdded;
-			this.factRemoved = factRemoved;
+			this.factsRemoved = factsRemoved;
 			this.edgeKeysAdded = edgeKeysAdded;
-			this.edgeKeyRemoved = edgeKeyRemoved;
+			this.edgeKeysRemoved = edgeKeysRemoved;
 			this.constraintAdded = constraintAdded;
 			this.forbiddenLit = forbiddenLit;
 			this.newNumV = newNumV;
@@ -561,17 +580,15 @@ public final class IncrementalColoringBenchmark {
 		static Op addEdge(int lo, int hi, int numV) {
 			List<String> facts = new ArrayList<>();
 			facts.add(edgeFact(lo, hi));
-			return new Op("add-edge", facts, null, List.of(lo + "," + hi), null, null, null, numV);
+			return new Op("add-edge", facts, List.of(), List.of(lo + "," + hi), List.of(), null, null, numV);
 		}
 
 		static Op retract(String key, int numV) {
-			String[] ab = key.split(",");
-			String fact = edgeFact(Integer.parseInt(ab[0]), Integer.parseInt(ab[1]));
-			return new Op("retract", new ArrayList<>(), fact, List.of(), key, null, null, numV);
+			return new Op("retract", new ArrayList<>(), List.of(keyFact(key)), List.of(), List.of(key), null, null, numV);
 		}
 
 		static Op constrain(String lit, int numV) {
-			return new Op("constrain", new ArrayList<>(), null, List.of(), null, ":- " + lit + ".\n", lit, numV);
+			return new Op("constrain", new ArrayList<>(), List.of(), List.of(), List.of(), ":- " + lit + ".\n", lit, numV);
 		}
 	}
 

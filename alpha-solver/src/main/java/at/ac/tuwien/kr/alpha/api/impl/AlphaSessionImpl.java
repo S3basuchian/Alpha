@@ -509,6 +509,12 @@ public final class AlphaSessionImpl implements AlphaSession {
 		this.lastFilter = null;
 	}
 
+	/** Closed-world retention: an added or a retracted fact over this predicate breaks the foundedness condition. */
+	private void markSupportPredicate(at.ac.tuwien.kr.alpha.api.programs.Predicate predicate) {
+		supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(predicate));
+		supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateRetractBit(predicate));
+	}
+
 	private void rebuildPersistentState(Predicate<at.ac.tuwien.kr.alpha.api.programs.Predicate> filter) {
 		ASPCore2Program program = programBuilder.build();
 		NormalProgram normalized = alpha.normalizeProgram(program);
@@ -517,21 +523,25 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// rules (they're gone). For session-level use we keep the rules in the compiled program and
 		// let the lazy grounder fire them on demand.
 		CompiledProgram compiled = alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
-		// EXPERIMENT (closed-world retention of foundedness nogoods): only a fact over a predicate occurring in a
-		// head-bearing rule can give an atom new support (head-bearing rules cannot be added to a live session).
+		// EXPERIMENT (closed-world retention of foundedness nogoods): a foundedness nogood stays valid only while no
+		// atom can gain support. Support moves BOTH ways along negation: adding mark(c) under `b(X) :- ..., not mark(X)`
+		// removes b(c)'s support, which can give support to anything that depends on `not b(c)` (directly, or through
+		// an even loop such as in/out). So ANY added or retracted fact over a predicate occurring anywhere in a
+		// head-bearing rule (head, positive or negative body) breaks the condition; only predicates that occur in
+		// constraints alone never do (head-bearing rules cannot be added to a live session). Found by RetentionFuzz
+		// (experiments/fuzz/traces/closedworld-negbody-add.txt): the earlier rule "add over head or positive body,
+		// retract over negative body" missed both directions.
 		this.supportPredicates = new java.util.BitSet();
-		// Support can only grow by ADDING a fact over a predicate in a head or positive body of a head-bearing
-		// rule, or by RETRACTING a fact over a predicate in a negative body of one.
 		for (at.ac.tuwien.kr.alpha.core.programs.rules.CompiledRule rule : compiled.getRules()) {
 			if (rule.isConstraint()) {
 				continue;
 			}
-			supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(rule.getHeadAtom().getPredicate()));
+			markSupportPredicate(rule.getHeadAtom().getPredicate());
 			for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getPositiveBody()) {
-				supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(literal.getPredicate()));
+				markSupportPredicate(literal.getPredicate());
 			}
 			for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getNegativeBody()) {
-				supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateRetractBit(literal.getPredicate()));
+				markSupportPredicate(literal.getPredicate());
 			}
 		}
 

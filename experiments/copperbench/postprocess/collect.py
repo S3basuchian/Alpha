@@ -103,10 +103,12 @@ DOMAINS = {
                    r"(\texttt{grow}: each shot adds one pendant vertex and edge).",
     },
     "coloring-rotate": {
-        "key": lambda r: f"{r[0]}-{r[1]}-{r[2]}", "label": lambda r: f"{r[0]}/{r[1]}", "extra": lambda r: [r[2]],
-        "row_head": r"$|V|/|E|$", "extra_head": ["Shots"],
+        # rows: V E SHOTS capSec k; k=1 keeps the original key (no -k suffix)
+        "key": lambda r: f"{r[0]}-{r[1]}-{r[2]}" + (f"-k{r[4]}" if r[4] != "1" else ""),
+        "label": lambda r: f"{r[0]}/{r[1]}", "extra": lambda r: [r[4], r[2]],
+        "row_head": r"$|V|/|E|$", "extra_head": ["$k$", "Shots"],
         "caption": r"Graph $5$-coloring near the threshold under edge rotation "
-                   r"(each shot retracts one edge and adds one).",
+                   r"(each shot retracts $k$ edges and adds $k$ new ones).",
     },
     "gardener": {
         "key": lambda r: f"{r[0]}-{r[1]}-{r[2]}-{r[3]}", "label": lambda r: f"{r[0]}/{r[2]}",
@@ -199,6 +201,31 @@ def is_unfinished(stdout):
     return False
 
 
+# Ext drivers (extcommon.py): one "shot <k>: <s>s <STATUS> ..." line per shot, a "total <name> time: <s>s" line,
+# and, when a groundexp forbid stream runs out of elements before the last requested shot, a stop marker. Alpha and
+# clingo stop at the same point and report their time, so an ext run that stopped there is complete, not unfinished.
+RE_EXT_SHOT = re.compile(r"^shot \d+: [0-9.]+s (\w+)", re.M)
+RE_EXT_TOTAL = re.compile(r"^total [a-z0-9 -]+ time: ([0-9.]+)s", re.M)
+RE_EXT_EXHAUSTED = re.compile(r"^\s*\((?:no selected element to forbid|empty selection: nothing to forbid)", re.M)
+
+
+def ext_outcome(stdout):
+    """(seconds, status) for an ext run without RESULT_SECONDS that the ext log explains, else None:
+    the forbid stream ran out (complete, the driver's total time) or the driver's own per-shot cap
+    (EXT_SHOT_TIMEOUT, just under runsolver's) or memory cap stopped a shot (Timeout / Memout)."""
+    shots = RE_EXT_SHOT.findall(stdout)
+    if not shots:
+        return None
+    if shots[-1] == "TIMEOUT":
+        return None, "Timeout"
+    if shots[-1] == "MEMOUT":
+        return None, "Memout"
+    total = RE_EXT_TOTAL.findall(stdout)
+    if RE_EXT_EXHAUSTED.search(stdout) and total and all(s in ("SAT", "UNSAT") for s in shots):
+        return float(total[-1]), "ok"
+    return None
+
+
 def parse_run(run_dir):
     """Return (config, instance, seconds_or_None, status) for one run<k>/ directory. A run with no
     RESULT_SECONDS either stopped early on its own (status Unfinished, see is_unfinished) or was killed by
@@ -211,6 +238,9 @@ def parse_run(run_dir):
     instance = inst.group(1).strip() if inst else None
     if secs:
         return config, instance, float(secs.group(1)), "ok"
+    ext = ext_outcome(stdout)
+    if ext:
+        return config, instance, ext[0], ext[1]
     if is_unfinished(stdout):
         return config, instance, None, "Unfinished"
     blob = "".join(_read(p) for p in glob(os.path.join(run_dir, "*")) if os.path.isfile(p))

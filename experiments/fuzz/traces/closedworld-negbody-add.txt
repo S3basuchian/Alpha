@@ -1,0 +1,10 @@
+% RetentionFuzz reach, session seed 4460, minimized: three ADD-only shots, the last adds mark(4), which occurs only in a
+% negative body. Closed-world retention kept a foundedness nogood across that add and answered UNSAT (fresh: 4
+% answer sets). Fixed by breaking the foundedness condition on any add/retract over a rule predicate.
+ADD r(X,Y) :- e(X,Y). r(X,Z) :- r(X,Y), e(Y,Z). in(X) :- v(X), not out(X). out(X) :- v(X), not in(X). :- in(X), in(Y), r(X,Y), r(Y,X), X != Y. cov(X) :- in(X). cov(X) :- in(Y), e(Y,X). :- need(X), not cov(X). blocked(X) :- v(X), not in(X), not mark(X). :- blocked(X), blocked(Y), e(X,Y), need(X). 
+ADD v(2). v(3). v(4). v(6). v(7). v(8). e(2,6). need(4). need(2). e(8,5). e(4,2). e(2,4). e(6,4). e(5,4).
+SOLVE
+ADD e(4,8).
+SOLVE
+ADD mark(4).
+SOLVE

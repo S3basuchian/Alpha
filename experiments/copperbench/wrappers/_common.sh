@@ -114,7 +114,12 @@ run_ext() {
     local done secs
     done="$(grep -oE '^RESULT_SHOTS_DONE=[0-9]+/[0-9]+' "$log" | tail -1 | cut -d= -f2)"
     secs="$(grep -oE '^total [a-z0-9 -]+ time: [0-9.]+s' "$log" | tail -1 | grep -oE '[0-9.]+s$' | tr -d s)"
-    if [[ -n "$done" && "${done%/*}" == "${done#*/}" && -n "$secs" ]]; then
+    # A groundexp forbid stream that runs out of elements before the last shot (dom < shots) is complete:
+    # Alpha and clingo stop at the same point and report their time.
+    local exhausted=""
+    grep -qE '^\s*\((no selected element to forbid|empty selection: nothing to forbid)' "$log" \
+        && ! grep -qE '^shot [0-9]+: [0-9.]+s (TIMEOUT|MEMOUT|ERROR)' "$log" && exhausted=1
+    if [[ -n "$done" && ( "${done%/*}" == "${done#*/}" || -n "$exhausted" ) && -n "$secs" ]]; then
         emit "$secs"
     elif [[ -n "$done" ]]; then
         echo "RESULT_UNFINISHED=1"
@@ -128,7 +133,7 @@ DUMP=""
 coloring_dump() {
     local rot="$1"; shift
     DUMP="$(mktemp -d "$EXT_TMPDIR/dump.XXXXXX")"
-    JVM_EXTRA="-Dcoloring.rotation=$rot -DclingoDumpDir=$DUMP" run_java IncrementalColoringBenchmark "$@" >/dev/null
+    JVM_EXTRA="-Dcoloring.rotation=$rot -DclingoDumpDir=$DUMP ${COLORING_DUMP_EXTRA:-}" run_java IncrementalColoringBenchmark "$@" >/dev/null
     [[ -n "$(ls "$DUMP")" ]] || { echo "no program dump produced" >&2; exit 1; }
 }
 

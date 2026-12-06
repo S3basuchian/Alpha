@@ -46,7 +46,7 @@ tiny_rows() {
         reach)           echo "1000 4 3 42" ;;
         coloring)        echo "30 120 42" ;;
         coloring-grow)   echo "30 120 3 42" ;;
-        coloring-rotate) echo "30 120 3 10 42" ;;
+        coloring-rotate) echo "30 120 3 10 1 42"; echo "30 120 3 10 5 42" ;;
         gardener)        echo "30 4 2 3 42" ;;
         hamilton)        echo "16 26 42" ;;
         queens)          echo "4 8" ;;
