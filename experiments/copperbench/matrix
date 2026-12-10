@@ -3,9 +3,11 @@
 # (1-based column of the .sizes row). setup.sh renders one copperbench job per (domain, filter) group.
 #
 # Macros:
-#   LADDER = alpha-nsonly alpha-dropall alpha-selective alpha-completion alpha-mss
-#            the retention ladder (alpha.session.retention none | dropall | selective | completion | closedworld);
-#            alpha-mss is AlphaInc as published (closedworld, the default)
+#   LADDER = alpha-nsonly alpha-selective alpha-completion alpha-mss
+#            the retention ladder (alpha.session.retention none | selective | completion | closedworld);
+#            alpha-mss is AlphaInc as published (closedworld, the default). dropall (keep N_l until the first
+#            retraction, then drop all) is not run in any domain; the wrapper config alpha-dropall still exists
+#            for ad-hoc runs.
 #   ALPHA  = alpha-rebuilt LADDER          (alpha-rebuilt: a fresh Alpha per shot)
 #   CLINGO = clingo-rebuilt clingo-mss     (fresh clingo per shot / one multi-shot Control)
 #   OTHERS = dlv2-rebuilt idlv2 proasp     (DLV2 2.1.2 fresh per shot / Incremental-DLV2 / ProASP, one compile)
@@ -14,9 +16,9 @@
 #   groundexp  proasp runs only the maxAS=1 rows (column 3): its generated solver prints one model.
 #              proasp-selforbid = ProASP with the equivalent forbid constraint over sel/1 (the paper's p/6 form
 #              blows up its compiled propagator from dom 20 on).
-#   staffing   the retention ladder without dropall (only edge rotations: every shot retracts, so dropall = none).
-#              ProASP compiles ext/proasp/staffing (pool order as data, no arithmetic).
-#   gardener   clingo-mss-step-act = clingo multi-shot with the step-wise (shot-indexed) encoding.
+#   staffing   ProASP compiles ext/proasp/staffing (pool order as data, no arithmetic).
+#   gardener   clingo-mss = clingo multi-shot with the step-wise (shot-indexed) encoding (the rebuttal's adapted
+#              encoding; the whole-grid #external one memouts as an artifact and is not run).
 #   Incremental-DLV2 and ProASP cannot change the program after the first run (ProASP: without a recompile):
 #   constraints added per shot (groundexp forbids, coloring's constrain edit, hamilton's forbidden cycles) are
 #   given to them as data for one fixed equivalent constraint; Incremental-DLV2 retracts by re-supplying the
@@ -28,7 +30,7 @@ cutedge           ALPHA CLINGO OTHERS
 reach             ALPHA CLINGO OTHERS
 coloring          ALPHA CLINGO OTHERS
 coloring-grow     ALPHA CLINGO OTHERS
-gardener          ALPHA CLINGO clingo-mss-step-act OTHERS
+gardener          ALPHA CLINGO OTHERS
 hamilton          ALPHA CLINGO OTHERS
-staffing          alpha-rebuilt alpha-nsonly alpha-selective alpha-completion alpha-mss CLINGO OTHERS
+staffing          ALPHA CLINGO OTHERS
 queens            ALPHA CLINGO OTHERS

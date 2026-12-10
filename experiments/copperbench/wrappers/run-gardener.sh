@@ -5,8 +5,8 @@
 #     <config> : alpha-mss (live session, grounder wake-up per shot)
 #              | alpha-rebuilt (fresh solver + full re-ground per shot)
 #              | clingo-rebuilt (fresh anchored window per shot, clingo's native 1{..}1 idiom)
-#              | clingo-mss (window grounded ONCE with #external anchors over the grid)
-#              | clingo-mss-step-act (clingo multi-shot, step-wise shot-indexed encoding)
+#              | clingo-mss (clingo multi-shot, step-wise shot-indexed encoding; the old whole-grid
+#                #external-anchors encoding memouts as an artifact and is no longer run)
 #              | the retention ladder, dlv2-rebuilt, idlv2, proasp (see the matrix)
 #     <H>      : lookahead horizon        <F> : number of skittish frogs
 #     <SHOTS>  : loop length (plan/execute/observe cycles)    <seed> : sample seed
@@ -63,14 +63,13 @@ case "$CONFIG" in
     emit_from_result "$JAVA_LOG"
     ;;
 
-  clingo-rebuilt|clingo-mss)
-    mode="batch"; [[ "$CONFIG" == clingo-mss ]] && mode="mss"
+  clingo-rebuilt)
     CLOG="$(mktemp)"; trap 'rm -f "$CLOG"' EXIT
-    "$PYTHON" "$EXAMPLES/gardener/gardener_clingo.py" "$mode" "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC" 2>&1 | tee "$CLOG"
+    "$PYTHON" "$EXAMPLES/gardener/gardener_clingo.py" batch "$W" "$H" "$F" "$SHOTS" "$SEED" "$SPEC" 2>&1 | tee "$CLOG"
     emit_from_result "$CLOG"
     ;;
 
-  clingo-mss-step-act)
+  clingo-mss|clingo-mss-step-act)
     # the fair step-wise clingo multi-shot encoding (one Control; per shot a new part shot(k) with the
     # window indexed by k, anchors as facts, #external active(k) switches the previous window off). The
     # one-time base-facts grounding is ADDED to the summed per-shot time (the driver prints it apart).

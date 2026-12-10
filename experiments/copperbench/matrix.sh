@@ -8,8 +8,8 @@ matrix_configs() {
     # shellcheck disable=SC2046
     for t in $(grep -E "^$1[[:space:]]" "$MATRIX_FILE" | cut -d' ' -f2-); do
         case "$t" in
-            LADDER) out="$out alpha-nsonly alpha-dropall alpha-selective alpha-completion alpha-mss" ;;
-            ALPHA)  out="$out alpha-rebuilt alpha-nsonly alpha-dropall alpha-selective alpha-completion alpha-mss" ;;
+            LADDER) out="$out alpha-nsonly alpha-selective alpha-completion alpha-mss" ;;
+            ALPHA)  out="$out alpha-rebuilt alpha-nsonly alpha-selective alpha-completion alpha-mss" ;;
             CLINGO) out="$out clingo-rebuilt clingo-mss" ;;
             OTHERS) out="$out dlv2-rebuilt idlv2 proasp" ;;
             *)      out="$out $t" ;;

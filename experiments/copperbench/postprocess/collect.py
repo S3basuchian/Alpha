@@ -20,7 +20,7 @@ Outputs (into the results dir):
     results_summary.csv  one row per (domain, size, config): samples, completed, mean/sd/min/max, failure kinds, flags
     tables.tex           per domain up to three tables (a table only shows configurations that ran on the domain):
                            main     Alpha rebuilt / AlphaInc / clingo rebuilt / clingo MSS (the paper's tables)
-                           ladder   the retention ladder none / dropall / selective / completion / closedworld
+                           ladder   the retention ladder none / (dropall) / selective / completion / closedworld
                            systems  AlphaInc against clingo MSS, DLV2, Incremental-DLV2 and ProASP
                          each twice: main-text version (means) and appendix version (means with sd subscripts)
 """
