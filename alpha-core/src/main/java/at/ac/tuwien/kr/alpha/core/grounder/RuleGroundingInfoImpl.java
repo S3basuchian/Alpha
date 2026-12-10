@@ -205,7 +205,48 @@ public class RuleGroundingInfoImpl implements RuleGroundingInfo {
 		groundingOrders.put(startingLiteral, new RuleGroundingOrderImpl(startingLiteral, literalsOrder, positionLastVarBound, internalRule.isGround()));
 	}
 
+	/**
+	 * TEMP smoke test: -Dalpha.test.lateLiterals=p,q puts literals over these (fact) predicates after every other
+	 * eligible literal, so a join over sparse derived atoms binds those first instead of walking fact relations.
+	 */
+	private static final Set<String> LATE_PREDICATES = new HashSet<>(java.util.Arrays.asList(
+			System.getProperty("alpha.test.lateLiterals", "").split(",")));
+
+	/** TEMP: -Dalpha.test.writtenOrder=true: fully-bound literals (pure filters) first, else the first eligible literal in body order. */
+	private static final boolean WRITTEN_ORDER = Boolean.getBoolean("alpha.test.writtenOrder");
+
 	private Literal selectNextGroundingLiteral(LinkedHashSet<Literal> remainingLiterals, Set<VariableTerm> boundVariables) {
+		if (WRITTEN_ORDER) {
+			Literal firstEligible = null;
+			for (Literal literal : remainingLiterals) {
+				if (!boundVariables.containsAll(literal.getNonBindingVariables())) {
+					continue;
+				}
+				if (boundVariables.containsAll(literal.getOccurringVariables())) {
+					return literal;
+				}
+				if (firstEligible == null) {
+					firstEligible = literal;
+				}
+			}
+			return firstEligible;
+		}
+		if (LATE_PREDICATES.size() > 1 || !LATE_PREDICATES.contains("")) {
+			LinkedHashSet<Literal> early = new LinkedHashSet<>();
+			for (Literal literal : remainingLiterals) {
+				if (!LATE_PREDICATES.contains(literal.getAtom().getPredicate().getName())) {
+					early.add(literal);
+				}
+			}
+			Literal chosen = selectNextGroundingLiteralAmong(early, boundVariables);
+			if (chosen != null) {
+				return chosen;
+			}
+		}
+		return selectNextGroundingLiteralAmong(remainingLiterals, boundVariables);
+	}
+
+	private Literal selectNextGroundingLiteralAmong(LinkedHashSet<Literal> remainingLiterals, Set<VariableTerm> boundVariables) {
 		Float bestSelectivity = Float.MAX_VALUE;
 		Literal bestLiteral = null;
 		boolean bestLiteralSharesVariables = false;

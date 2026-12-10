@@ -227,6 +227,28 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 	 * <p>The caller ({@link DefaultSolver#retractInPlace}) has already cleared the whole assignment, so
 	 * the learned unaries' dl-0 propagations are gone; here we only detach watches and reset counters.
 	 */
+	/** TEMP experiment (vivification): the multi-ary learned nogoods currently in the store. */
+	public java.util.List<WatchedNoGood> learnedWatchedSnapshot() {
+		return new ArrayList<>(learnedNoGoodDeletion.inspectLearnedNoGoods());
+	}
+
+	/** TEMP experiment (vivification): detach one multi-ary learned nogood (it is replaced by a stronger one). */
+	public void removeLearnedWatched(WatchedNoGood wng) {
+		removeFromWatches(wng);
+		learnedNoGoodDeletion.forget(java.util.Collections.singletonList(wng));
+	}
+
+	@Override
+	public void keepFilter() {
+		List<WatchedNoGood> drop = KeepFilter.apply(new ArrayList<>(learnedNoGoodDeletion.inspectLearnedNoGoods()));
+		for (WatchedNoGood wng : drop) {
+			removeFromWatches(wng);
+		}
+		if (!drop.isEmpty()) {
+			learnedNoGoodDeletion.forget(drop);
+		}
+	}
+
 	@Override
 	public void dropAllLearnedNoGoods() {
 		// Multi-ary learned: tracked by LearnedNoGoodDeletion — detach from the watch lists and reset.
@@ -294,6 +316,17 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		if (!selective) {
 			dropAllLearnedNoGoods();
 			return new int[] {total, dependent};
+		}
+		if (RelearnCensus.ON) {
+			for (WatchedNoGood wng : deadWatched) {
+				RelearnCensus.dropped(wng.size(), wng::getLiteral);
+			}
+			for (NoGood ng : deadBinary) {
+				RelearnCensus.dropped(ng.size(), ng::getLiteral);
+			}
+			for (NoGood ng : deadUnary) {
+				RelearnCensus.dropped(ng.size(), ng::getLiteral);
+			}
 		}
 		for (WatchedNoGood wng : deadWatched) {
 			removeFromWatches(wng);

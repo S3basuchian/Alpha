@@ -4,7 +4,7 @@
 #     RUN_DIR=$HOME/run-2026-12 SMOKE=1 bash experiments/copperbench/run.sh
 #
 # It runs the whole benchmark matrix (file `matrix`): every domain
-#     groundexp cutedge reach coloring coloring-grow coloring-rotate gardener hamilton queens
+#     groundexp cutedge reach coloring coloring-grow gardener hamilton staffing queens
 # with every configuration
 #     alpha-rebuilt, the retention ladder alpha-nsonly / -dropall / -selective / -completion / -mss (= AlphaInc),
 #     clingo-rebuilt, clingo-mss, dlv2-rebuilt, idlv2 (Incremental-DLV2), proasp
@@ -17,7 +17,7 @@
 # Env (all optional):
 #   RUN_DIR      where the output trees go (default: repo root). Use one fresh directory per run.
 #   FRESH=1      replace output trees that already exist in RUN_DIR (default: refuse before submitting anything)
-#   DOMAINS      subset of the matrix domains (default: all)
+#   DOMAINS      subset of the matrix domains (default for now: staffing only)
 #   SMOKE=1      run ext/smoke-test.sh on a compute node first (about 15 minutes) and stop if it fails
 #   PARTITION, NUM_SAMPLES, BASE_SEED, JOB_TIMEOUT, JOB_MEM, PYTHON   passed to setup.sh
 #   DLV2, IDLV2_CMD, PROASP_HOME   the external systems (defaults: the vendored copies under ext/vendor)
@@ -26,6 +26,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 export RUN_DIR="${RUN_DIR:-$REPO_ROOT}"
+# Staffing-only run (2026-12): DOMAINS defaults to the new domain. Set DOMAINS="..." to run others.
+export DOMAINS="${DOMAINS:-staffing}"
 export PARTITION="${PARTITION:-sunnycove}"
 EXT="$HERE/ext"
 

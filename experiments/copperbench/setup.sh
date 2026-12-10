@@ -28,6 +28,7 @@
 #                    replay Alpha's per-shot program dumps, so all of them solve the identical states
 #   gardener         the garden (walls, frogs); each solver drives its own walk
 #   hamilton         the graph (planted Hamiltonian cycle + random edges)
+#   staffing         everything: conflict graph, leads, unavailability, acquaintance graph H, the rotation stream
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -92,7 +93,7 @@ gen_rows() {  # gen_rows <domain>: print the instance rows, creating the files t
                 echo "$V $M $SHOTS $s"
             done
         done < <(read_sizes reach) ;;
-      coloring|coloring-grow|coloring-rotate)   # size row + <seed>; the Java driver generates the graph
+      coloring|coloring-grow)   # size row + <seed>; the Java driver generates the graph
         while read -r row; do for s in "${SEEDS[@]}"; do echo "$row $s"; done; done < <(read_sizes "$d") ;;
       gardener)           # <W> <h> <frogs> <shots> <seed>
         mkdir -p "$EXAMPLES/gardener/instances"
@@ -114,6 +115,16 @@ gen_rows() {  # gen_rows <domain>: print the instance rows, creating the files t
                 echo "$N $M $s"
             done
         done < <(read_sizes hamilton) ;;
+      staffing)           # <P> <seed>: one shot-file directory per instance
+        mkdir -p "$EXAMPLES/staffing/instances"
+        while read -r P; do
+            for s in "${SEEDS[@]}"; do
+                f="$EXAMPLES/staffing/instances/p$P-s$s"
+                [[ -s "$f/shot-20.add.lp" ]] || "$PY" "$EXAMPLES/staffing/gen_staffing.py" "$P" "$s" "$f" \
+                    || { rm -rf "$f"; echo "FATAL: staffing instance generation failed for $f" >&2; exit 1; }
+                echo "$P $s"
+            done
+        done < <(read_sizes staffing) ;;
       queens)             # <lo> <hi>: deterministic, one run per row
         read_sizes queens ;;
       *) echo "FATAL: no instance generator for domain $d" >&2; exit 1 ;;

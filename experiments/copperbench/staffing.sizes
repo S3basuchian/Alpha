@@ -1,0 +1,7 @@
+# staffing size rows: <P> = candidates per lead (30 leads, so H has 30P people). Seeds from setup.sh.
+# clingo grounds every 6-clique of H: ~110 s at P=10, ~440 s at P=13, >600 s at P=16 (laptop, seed 42).
+7
+10
+13
+16
+19

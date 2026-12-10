@@ -97,6 +97,45 @@ public class HeapOfActiveAtoms {
 	}
 
 	/**
+	 * TEMP experiment (alpha.test.vsidsPolicy=moms): cold restart that ALSO rebuilds the heap and re-seeds every
+	 * atom's activity from MOMs, as a fresh solver gets it while ingesting the nogoods. reset() alone zeroes the
+	 * scores in place, leaving the PriorityQueue order stale (ties broken by leftover heap layout).
+	 */
+	public void resetWithMOMs() {
+		reset();
+		heap.clear();
+		for (int atom = 1; atom < activityScores.length; atom++) {
+			if (moms != null) {
+				double score = moms.getScore(atom);
+				if (score > 0.0) {
+					activityScores[atom] = 1 - 1 / (Math.log(score + 1.01));
+				}
+			}
+			heap.add(atom);
+		}
+	}
+
+	/** TEMP experiment (alpha.test.vsidsPolicy=rescale): keep the relative order, scale the top score to 1 and reset the increment. */
+	public void rescale() {
+		double max = 0;
+		for (double d : activityScores) {
+			max = Math.max(max, d);
+		}
+		if (max > 0) {
+			for (int atom = 1; atom < activityScores.length; atom++) {
+				activityScores[atom] /= max;
+			}
+		}
+		currentActivityIncrement = 1.0;
+		stepsSinceLastDecay = 0;
+		numberOfNormalizations = 0;
+		java.util.List<Integer> atoms = new java.util.ArrayList<>(heap);
+		heap.clear();
+		heap.addAll(atoms);
+	}
+
+
+	/**
 	 * Gets the number of steps after which activity scores are decayed.
 	 */
 	public int getDecayPeriod() {

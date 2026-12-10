@@ -102,14 +102,6 @@ DOMAINS = {
         "caption": r"Graph $5$-coloring monotone-growth benchmark results "
                    r"(\texttt{grow}: each shot adds one pendant vertex and edge).",
     },
-    "coloring-rotate": {
-        # rows: V E SHOTS capSec k; k=1 keeps the original key (no -k suffix)
-        "key": lambda r: f"{r[0]}-{r[1]}-{r[2]}" + (f"-k{r[4]}" if r[4] != "1" else ""),
-        "label": lambda r: f"{r[0]}/{r[1]}", "extra": lambda r: [r[4], r[2]],
-        "row_head": r"$|V|/|E|$", "extra_head": ["$k$", "Shots"],
-        "caption": r"Graph $5$-coloring near the threshold under edge rotation "
-                   r"(each shot retracts $k$ edges and adds $k$ new ones).",
-    },
     "gardener": {
         "key": lambda r: f"{r[0]}-{r[1]}-{r[2]}-{r[3]}", "label": lambda r: f"{r[0]}/{r[2]}",
         "extra": lambda r: [r[1]], "row_head": r"$W$/frogs", "extra_head": ["$h$"],
@@ -122,6 +114,14 @@ DOMAINS = {
         "row_head": r"$n/m$", "extra_head": [],
         "caption": r"Hamiltonian-cycle enumeration by rejection (each shot forbids the cycle found before, "
                    r"until UNSAT; $n$ vertices, $m$ edges incl.\ a planted cycle).",
+    },
+    "staffing": {
+        # rows: P (candidates per lead; 30 leads, so H has 30P people)
+        "key": lambda r: f"p{r[0]}", "label": lambda r: r[0], "extra": lambda r: [str(30 * int(r[0]))],
+        "row_head": "$P$", "extra_head": ["people"],
+        "caption": r"Staffing and scheduling under conflict-edge rotation (120 roles 5-coloured into time slots, "
+                   r"30 lead roles staffed from pools of $P$ candidates, no 6 chosen people pairwise acquainted in "
+                   r"$H \sim G(30P, 0.43)$; each of 20 shots rotates 5 conflict edges).",
     },
     "queens": {
         "key": lambda r: f"{r[0]}-{r[1]}", "label": lambda r: f"{r[0]}..{r[1]}", "extra": lambda r: [],
@@ -443,7 +443,7 @@ def latex_table(domain, kind, by_size, show_sd=False):
     if any(g for g, _, _ in groups):
         heads, rules = [], []
         for g, a, b in groups:
-            heads.append(rf"\multicolumn{{{b - a + 1}}}{{c}}{{{g}}}" if g and b > a else g)
+            heads.append(rf"\multicolumn{{{b - a + 1}}}{{c}}{{{g}}}" if b > a else g)
             if g:
                 rules.append(rf"\cmidrule(lr){{{lead + a + 1}-{lead + b + 1}}}")
         out.append("    " + "& " * lead + " & ".join(heads) + r" \\")

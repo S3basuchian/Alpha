@@ -72,6 +72,10 @@ public interface NoGoodStore {
 	 */
 	void purgeTransientNoGoods();
 
+	/** TEMP KeepFilter: census and per-nogood filter of the multi-ary learned nogoods at a shot boundary. */
+	default void keepFilter() {
+	}
+
 	/** EXPERIMENT (selective retention): see {@link NoGoodStoreAlphaRoaming#dropLearnedNoGoodsDependingOn}. */
 	default int[] dropLearnedNoGoodsDependingOn(java.util.BitSet retracted, boolean selective) {
 		throw new UnsupportedOperationException("This NoGoodStore does not support dropLearnedNoGoodsDependingOn.");

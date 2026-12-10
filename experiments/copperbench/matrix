@@ -14,6 +14,8 @@
 #   groundexp  proasp runs only the maxAS=1 rows (column 3): its generated solver prints one model.
 #              proasp-selforbid = ProASP with the equivalent forbid constraint over sel/1 (the paper's p/6 form
 #              blows up its compiled propagator from dom 20 on).
+#   staffing   the retention ladder without dropall (only edge rotations: every shot retracts, so dropall = none).
+#              ProASP compiles ext/proasp/staffing (pool order as data, no arithmetic).
 #   gardener   clingo-mss-step-act = clingo multi-shot with the step-wise (shot-indexed) encoding.
 #   Incremental-DLV2 and ProASP cannot change the program after the first run (ProASP: without a recompile):
 #   constraints added per shot (groundexp forbids, coloring's constrain edit, hamilton's forbidden cycles) are
@@ -26,7 +28,7 @@ cutedge           ALPHA CLINGO OTHERS
 reach             ALPHA CLINGO OTHERS
 coloring          ALPHA CLINGO OTHERS
 coloring-grow     ALPHA CLINGO OTHERS
-coloring-rotate   ALPHA CLINGO OTHERS
 gardener          ALPHA CLINGO clingo-mss-step-act OTHERS
 hamilton          ALPHA CLINGO OTHERS
+staffing          alpha-rebuilt alpha-nsonly alpha-selective alpha-completion alpha-mss CLINGO OTHERS
 queens            ALPHA CLINGO OTHERS

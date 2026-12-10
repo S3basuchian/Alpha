@@ -181,6 +181,9 @@ public class VSIDS implements ActivityBasedBranchingHeuristic {
 	 *          the chosen atom
 	 * @return the truth value to assign to the given atom
 	 */
+	/** TEMP experiment {@code -Dalpha.test.zeroBalanceFalse=true}: choose FALSE (not TRUE) when the sign balance is 0. */
+	private static final boolean ZERO_BALANCE_FALSE = Boolean.getBoolean("alpha.test.zeroBalanceFalse");
+
 	protected boolean chooseSign(int atom) {
 		atom = getAtomForChooseSign(atom);
 
@@ -194,6 +197,12 @@ public class VSIDS implements ActivityBasedBranchingHeuristic {
 			if (preferred != 0) {
 				return preferred == 1;
 			}
+			if (at.ac.tuwien.kr.alpha.core.solver.TrailAssignment.PHASE_SAVING) { // TEMP experiment
+				int saved = ((at.ac.tuwien.kr.alpha.core.solver.TrailAssignment) assignment).getSavedPhase(atom);
+				if (saved != 0) {
+					return saved == 1;
+				}
+			}
 		}
 
 		int signBalance = getSignBalance(atom);
@@ -202,7 +211,7 @@ public class VSIDS implements ActivityBasedBranchingHeuristic {
 			LOGGER.debug("chooseSign stats: signBalance={}", signBalance);
 		}
 
-		if (signBalance >= 0) {
+		if (signBalance > 0 || signBalance == 0 && !ZERO_BALANCE_FALSE) {
 			nChoicesTrue++;
 			return true;
 		} else {
@@ -227,12 +236,35 @@ public class VSIDS implements ActivityBasedBranchingHeuristic {
 		signBalances[atom] += sign ? 1 : -1;
 	}
 
+	private static final String VSIDS_POLICY = System.getProperty("alpha.test.vsidsPolicy",
+			"keep");
+
 	@Override
 	public void resetActivity() {
-		// Cold-reset the warm heuristic: clear accumulated atom activity and sign bias so a new shot does not
-		// inherit branching preferences tuned to a previous (possibly now-invalidated) answer set.
-		heapOfActiveAtoms.reset();
-		Arrays.fill(signBalances, 0);
+		// Between shots the heuristic is kept warm by default: atom activity and sign balances carry over, as in
+		// clasp/MiniSat multi-shot solving. The old cold reset (zero every score in place, stale heap order) remains
+		// as -Dalpha.test.vsidsPolicy=zero.
+		// TEMP experiment -Dalpha.test.vsidsPolicy = keep (default: nothing reset) | zero (zero scores in place) |
+		// moms (zero + MOMs re-seed + heap rebuild) | keepScores (keep scores, reset signs) | rescale (keep order,
+		// normalise scores, reset signs)
+		switch (VSIDS_POLICY) {
+			case "keep":
+				return;
+			case "keepScores":
+				Arrays.fill(signBalances, 0);
+				return;
+			case "rescale":
+				heapOfActiveAtoms.rescale();
+				Arrays.fill(signBalances, 0);
+				return;
+			case "moms":
+				heapOfActiveAtoms.resetWithMOMs();
+				Arrays.fill(signBalances, 0);
+				return;
+			default:
+				heapOfActiveAtoms.reset();
+				Arrays.fill(signBalances, 0);
+		}
 	}
 
 	@Override

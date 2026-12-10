@@ -44,6 +44,9 @@ public final class ShotFileBenchmark {
 		AlphaSession session = alpha.newSession();
 		session.add(base);
 		Set<String> facts = new LinkedHashSet<>();
+		// Base lines deleted by a shot (and not re-added since): batch must leave them out of its rebuilt program.
+		Set<String> baseLines = new LinkedHashSet<>(java.util.Arrays.asList(base.split("\n")));
+		Set<String> deletedBase = new java.util.HashSet<>();
 		double total = 0;
 		StringBuilder status = new StringBuilder();
 		for (int shot = 1; Files.exists(dir.resolve("shot-" + shot + ".add.lp")); shot++) {
@@ -52,10 +55,22 @@ public final class ShotFileBenchmark {
 			List<String> del = Files.exists(delPath) ? lines(delPath) : new ArrayList<>();
 			facts.removeAll(del);
 			facts.addAll(add);
+			for (String d : del) {
+				if (baseLines.contains(d)) {
+					deletedBase.add(d);
+				}
+			}
+			deletedBase.removeAll(add);
 			long t0 = System.nanoTime();
 			if ("batch".equals(mode)) {
 				session = alpha.newSession();
-				session.add(base);
+				StringBuilder b = new StringBuilder();
+				for (String l : baseLines) {
+					if (!deletedBase.contains(l)) {
+						b.append(l).append('\n');
+					}
+				}
+				session.add(b.toString());
 				session.add(String.join("\n", facts));
 			} else {
 				if (!del.isEmpty()) {

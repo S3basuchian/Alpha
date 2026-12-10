@@ -1029,7 +1029,33 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	}
 
 	// Ideally, this method should be private. It's only visible because NaiveGrounderTest needs to access it.
+	// TEMP diagnosis: -Dalpha.debug.ruleTiming=true prints grounding time / calls / results per non-ground rule at exit.
+	private static final boolean RULE_TIMING = Boolean.getBoolean("alpha.debug.ruleTiming");
+	private static final java.util.Map<String, long[]> RULE_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
+	static {
+		if (RULE_TIMING) {
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> RULE_TIMES.entrySet().stream()
+					.sorted((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]))
+					.forEach(e -> System.out.printf("  RULETIME %8.3fs calls=%d results=%d  %s%n", e.getValue()[0] / 1e9,
+							e.getValue()[1], e.getValue()[2], e.getKey()))));
+		}
+	}
+
 	BindingResult getGroundInstantiations(CompiledRule rule, RuleGroundingOrder groundingOrder, Substitution partialSubstitution,
+			Assignment currentAssignment) {
+		if (RULE_TIMING) {
+			long t0 = System.nanoTime();
+			BindingResult r = getGroundInstantiationsTimed(rule, groundingOrder, partialSubstitution, currentAssignment);
+			long[] acc = RULE_TIMES.computeIfAbsent(rule.toString() + "  [order " + groundingOrder + "]", x -> new long[3]);
+			acc[0] += System.nanoTime() - t0;
+			acc[1]++;
+			acc[2] += r.size();
+			return r;
+		}
+		return getGroundInstantiationsTimed(rule, groundingOrder, partialSubstitution, currentAssignment);
+	}
+
+	private BindingResult getGroundInstantiationsTimed(CompiledRule rule, RuleGroundingOrder groundingOrder, Substitution partialSubstitution,
 			Assignment currentAssignment) {
 		int tolerance = heuristicsConfiguration.getTolerance(rule.isConstraint());
 		if (tolerance < 0) {

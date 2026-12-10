@@ -34,6 +34,7 @@ if [[ ! -f "$REPO_ROOT/examples/cutedge/instances/edges-100-3-s42.lp" ]]; then
     "$PY" "$REPO_ROOT/examples/cutedge/gen_cutedge.py" 100 3 42 >/dev/null
     mv "$REPO_ROOT/examples/cutedge/instances/edges-100-3.lp" "$REPO_ROOT/examples/cutedge/instances/edges-100-3-s42.lp"
 fi
+[[ -s "$REPO_ROOT/examples/staffing/instances/p4-s42/shot-20.add.lp" ]] || "$PY" "$REPO_ROOT/examples/staffing/gen_staffing.py" 4 42 "$REPO_ROOT/examples/staffing/instances/p4-s42"
 "$PY" "$REPO_ROOT/examples/hamilton/gen_hc.py" 16 26 42 > "$REPO_ROOT/examples/hamilton/instances/hc-n16-m26-s42.lp"
 f="$REPO_ROOT/examples/gardener/instances/inst-W30-f2-d5-s42.spec"
 [[ -s "$f" ]] || "$PY" "$REPO_ROOT/examples/gardener/gen_gardener_instance.py" 30 2 42 10 5 3 > "$f"
@@ -46,7 +47,7 @@ tiny_rows() {
         reach)           echo "1000 4 3 42" ;;
         coloring)        echo "30 120 42" ;;
         coloring-grow)   echo "30 120 3 42" ;;
-        coloring-rotate) echo "30 120 3 10 1 42"; echo "30 120 3 10 5 42" ;;
+        staffing)        echo "4 42" ;;
         gardener)        echo "30 4 2 3 42" ;;
         hamilton)        echo "16 26 42" ;;
         queens)          echo "4 8" ;;

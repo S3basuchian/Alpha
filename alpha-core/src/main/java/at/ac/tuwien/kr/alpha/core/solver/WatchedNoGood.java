@@ -37,6 +37,11 @@ import static at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.literalToString
 
 public final class WatchedNoGood implements NoGoodInterface, Antecedent {
 	private int activity;
+	/** TEMP KeepFilter: conflict-analysis uses in the current shot, shots survived, LBD. */
+	int dbgUses;
+	int dbgTotal;
+	int dbgAge;
+	int dbgLbd = Integer.MAX_VALUE;
 	private final int[] literals;
 	private int alpha;
 	private int head;
@@ -215,10 +220,16 @@ public final class WatchedNoGood implements NoGoodInterface, Antecedent {
 	@Override
 	public void bumpActivity() {
 		activity++;
+		dbgUses++;
+		dbgTotal++;
 	}
 
+	// TEMP experiment -Dalpha.test.keepLbd=N: learned nogoods with LBD <= N are never deleted (default 2).
+	static final int KEEP_LBD = Integer.getInteger("alpha.test.keepLbd", 2);
+
 	void setLBD(int lbd) {
-		isLbdLessOrEqual2 = lbd <= 2;
+		dbgLbd = lbd;
+		isLbdLessOrEqual2 = lbd <= KEEP_LBD;
 	}
 
 	boolean isLbdLessOrEqual2() {
