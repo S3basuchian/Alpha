@@ -1,0 +1,6 @@
+ADD d(1). d(2). d(3). {c(X)} :- d(X). {g(X)} :- d(X). {e(X)} :- d(X).
+ADD :- not q, c(X), g(Y), e(X).
+ADD :- c(X), g(Y), not e(X).
+SOLVEALL
+ADD q.
+SOLVEALL

@@ -193,6 +193,9 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 				this.heuristicsConfiguration.isAccumulatorEnabled());
 		this.instantiationStrategy.setStaleWorkingMemoryEntries(this.removeAfterObtainingNewNoGoods);
 		this.ruleInstantiator = new LiteralInstantiator(this.instantiationStrategy);
+		if (sessionMode) {
+			this.ruleInstantiator.useOwnEnumerations();
+		}
 	}
 
 	private void initializeFactsAndRules() {
@@ -576,6 +579,10 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 			// A new defining rule can make a previously unique-headed predicate non-unique (or, rarely, the
 			// reverse); force a recompute of the support-nogood-eligible set before the next grounding.
 			uniqueHeadSetDirty = true;
+			// alpha.test.unsoundFrozenJustification: UNSOUND fuzz control (justification ignores added rules).
+			if (!rule.isConstraint() && !Boolean.getBoolean("alpha.test.unsoundFrozenJustification")) {
+				analyzeUnjustified.addDefiningRule(rule);
+			}
 			for (Predicate predicate : rule.getOccurringPredicates()) {
 				workingMemory.initialize(predicate);
 			}

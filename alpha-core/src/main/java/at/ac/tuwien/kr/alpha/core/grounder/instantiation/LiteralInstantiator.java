@@ -56,6 +56,18 @@ public class LiteralInstantiator {
 	private final LiteralInstantiationStrategy instantiationStrategy;
 
 	/**
+	 * Session mode only: enumeration indices owned by this grounder (see {@link EnumerationLiteral}), living as long as
+	 * the session's grounder. Null = the JVM-global map, which every program normalization clears; that is fine for a
+	 * one-shot solve (stratified evaluation and grounder share it) but corrupted a live session's indices whenever a
+	 * later fragment, or any other program in the JVM, was normalized.
+	 */
+	private java.util.Map<at.ac.tuwien.kr.alpha.api.programs.terms.Term, java.util.HashMap<at.ac.tuwien.kr.alpha.api.programs.terms.Term, Integer>> enumerations;
+
+	public void useOwnEnumerations() {
+		this.enumerations = new java.util.HashMap<>();
+	}
+
+	/**
 	 * Creates a new {@link LiteralInstantiator} with the given {@link LiteralInstantiationStrategy}.
 	 *
 	 * @param instantiationStrategy the instantiation strategy to use for this instantiator
@@ -122,7 +134,7 @@ public class LiteralInstantiator {
 	 */
 	private LiteralInstantiationResult instantiateEnumerationLiteral(EnumerationLiteral lit, Substitution partialSubstitution) {
 		LOGGER.trace("Instantiating EnumerationLiteral: {}", lit);
-		return LiteralInstantiationResult.continueBinding(lit.addEnumerationIndexToSubstitution(partialSubstitution), AssignmentStatus.TRUE);
+		return LiteralInstantiationResult.continueBinding(enumerations == null ? lit.addEnumerationIndexToSubstitution(partialSubstitution) : lit.addEnumerationIndexToSubstitution(partialSubstitution, enumerations), AssignmentStatus.TRUE);
 	}
 
 	/**

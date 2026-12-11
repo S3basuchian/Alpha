@@ -56,4 +56,9 @@ public class EnumerationLiteral extends AbstractLiteral {
 	public Substitution addEnumerationIndexToSubstitution(Substitution partialSubstitution) {
 		return this.getAtom().addEnumerationIndexToSubstitution(partialSubstitution);
 	}
+
+	public Substitution addEnumerationIndexToSubstitution(Substitution partialSubstitution,
+			java.util.Map<at.ac.tuwien.kr.alpha.api.programs.terms.Term, java.util.HashMap<at.ac.tuwien.kr.alpha.api.programs.terms.Term, Integer>> enumerations) {
+		return this.getAtom().addEnumerationIndexToSubstitution(partialSubstitution, enumerations);
+	}
 }

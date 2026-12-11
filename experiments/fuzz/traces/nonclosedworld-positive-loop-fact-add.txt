@@ -1,0 +1,10 @@
+ADD d(2).
+ADD d(3).
+ADD p(X) :- q(X), d(X).
+ADD q(2). pp :- p(Y).
+ADD u(X) :- d(X), not s(X), not r(1).
+ADD p(1) :- d(X), r(X), pp, not t(X).
+ADD {r(X)} :- d(X), u(X).
+SOLVEALL
+ADD t(2).
+SOLVEALL

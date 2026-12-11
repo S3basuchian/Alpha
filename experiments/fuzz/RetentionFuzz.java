@@ -86,6 +86,44 @@ public final class RetentionFuzz {
 
 	static final boolean CONSTRAINTS = Boolean.getBoolean("fuzz.constraints");
 	static final boolean HEAD_FACTS = Boolean.getBoolean("fuzz.headFacts");
+	static final boolean HEAD_RULES = Boolean.getBoolean("fuzz.headRules");
+
+	/** Head-bearing rules that may be added mid-session: new support for existing heads, fact-only predicates
+	 *  gaining rules, new predicates, new even loops (new choices) and negation over existing atoms. */
+	static List<String> headRulePool(Scenario s, Random rnd) {
+		List<String> pool = new ArrayList<>();
+		if (s.colors > 0) {
+			for (int i = 1; i <= s.colors; i++) {
+				int j = 1 + (i % s.colors);
+				pool.add("c" + i + "(V) :- e(V,W), not c" + j + "(W), not c" + i + "(W), v(V), not c" + j + "(V).");
+				pool.add("d(V) :- e(V,W), c" + i + "(W).");
+				pool.add("c" + i + "(V) :- v(V), z(V), not c" + j + "(V).");
+				pool.add("d(V) :- v(V), not c" + i + "(V), not c" + j + "(V).");
+				pool.add(":- d(V), c" + i + "(V), e(V,W), c" + i + "(W).");
+			}
+			pool.add("z(V) :- v(V), not z2(V).");
+			pool.add("z2(V) :- v(V), not z(V).");
+			pool.add("e(V,W) :- z(V), z(W), V < W, d(W).");
+			pool.add("v(V) :- e(V,W).");
+			pool.add(":- z(V), d(V).");
+		} else {
+			pool.add("in(X) :- mark(X), need(X).");
+			pool.add("cov(X) :- e(X,Y), mark(Y).");
+			pool.add("r(X,Y) :- e(Y,X), mark(X).");
+			pool.add("out(X) :- need(X), mark(X), not in(X).");
+			pool.add("mark(X) :- in(X), e(X,Y), need(Y).");
+			pool.add("need(X) :- far(X).");
+			pool.add("blocked(X) :- out(X), mark(X).");
+			pool.add("z(X) :- v(X), not in(X), not z2(X).");
+			pool.add("z2(X) :- v(X), not z(X).");
+			pool.add(":- z(X), need(X), not cov(X).");
+			pool.add("in(X) :- z(X), mark(X).");
+			pool.add("cov(X) :- z2(X).");
+			pool.add("e(X,Y) :- z(X), mark(Y), X != Y.");
+			pool.add("mark(X) :- out(X), not need(X).");
+		}
+		return pool;
+	}
 
 	static Scenario makeScenario(String family, Random rnd) {
 		Scenario s = new Scenario();
@@ -201,6 +239,8 @@ public final class RetentionFuzz {
 		return new AlphaImpl(cfg);
 	}
 
+	static long headRuleAdds;
+
 	public static void main(String[] args) {
 		String family = args[0];
 		long deadline = System.currentTimeMillis() + Long.parseLong(args[1]) * 1000L;
@@ -213,6 +253,7 @@ public final class RetentionFuzz {
 		long sessions = 0;
 		long unsatShots = 0;
 		long divergences = 0;
+		headRuleAdds = 0;
 		long[] stats = new long[4];
 		while (System.currentTimeMillis() < deadline) {
 			long sessionSeed = seed++;
@@ -222,6 +263,7 @@ public final class RetentionFuzz {
 			session.add(sc.rules);
 			session.add(String.join("\n", sc.present));
 			sessions++;
+			System.out.println("SESSION " + sessionSeed);
 			List<String> trace = new ArrayList<>();
 			trace.add("ADD " + sc.rules.replace("\n", " "));
 			trace.add("ADD " + String.join(" ", sc.present));
@@ -263,8 +305,24 @@ public final class RetentionFuzz {
 					sc.constraints.add(c.toString());
 					history.add(c.toString());
 				}
+				if (HEAD_RULES && shot > 0 && rnd.nextInt(3) == 0) {
+					List<String> hpool = headRulePool(sc, rnd);
+					String r = hpool.get(rnd.nextInt(hpool.size()));
+					session.add(r);
+					trace.add("ADD " + r);
+					sc.rules = sc.rules + r + "\n";
+					history.add(r);
+					headRuleAdds++;
+				}
 				boolean enumerate = rnd.nextInt(4) == 0;
 				trace.add(enumerate ? "SOLVEALL" : "SOLVE");
+				if (System.getProperty("fuzz.traceFile") != null) {
+					try {
+						java.nio.file.Files.write(java.nio.file.Paths.get(System.getProperty("fuzz.traceFile") + ".last"), trace);
+					} catch (java.io.IOException e) {
+						throw new RuntimeException(e);
+					}
+				}
 				String program = sc.rules + String.join("\n", sc.present) + "\n" + String.join("\n", sc.constraints);
 				String problem = null;
 				if (enumerate) {
@@ -295,7 +353,7 @@ public final class RetentionFuzz {
 						String model = canon(live.get());
 						Set<String> atoms = new TreeSet<>(java.util.Arrays.asList(model.split(" ")));
 						for (String a : atoms) {
-							if (a.startsWith("c") || a.startsWith("in(") || a.startsWith("out(")) {
+							if (a.startsWith("c") || a.startsWith("in(") || a.startsWith("out(") || a.startsWith("z")) {
 								pin.append(":- not ").append(a).append(".\n");
 							}
 						}
@@ -333,6 +391,7 @@ public final class RetentionFuzz {
 		}
 		System.out.printf("family=%s heuristic=%s mode=%s sessions=%d comparisons=%d (enumerations %d, unsat shots %d) retractions=%d divergences=%d%n",
 				family, heuristic, System.getProperty("alpha.session.retention", "closedworld"), sessions, comparisons, enumComparisons, unsatShots, retractions, divergences);
+		System.out.printf("  head-rule adds=%d%n", headRuleAdds);
 		System.out.printf("  retraction resets=%d learned-at-reset=%d dependent=%d kept=%d%n", stats[0], stats[1], stats[2], stats[3]);
 	}
 }

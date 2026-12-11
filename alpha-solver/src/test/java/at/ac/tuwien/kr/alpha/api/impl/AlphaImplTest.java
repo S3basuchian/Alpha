@@ -522,6 +522,27 @@ public class AlphaImplTest {
 	}
 
 	/**
+	 * Justification analysis used to drop a rule instance that could still support the atom: an exclusion from one
+	 * ground instance (X=2, blocked by t(2)) was applied to the positive body of another (X=1), which made s(1) look
+	 * already covered. The learned nogood {t(2)} then cut off the answer sets containing t(2). Sessions never use
+	 * stratified evaluation, so this hit every session.
+	 */
+	@Test
+	public void justificationWithoutStratifiedEvaluationKeepsAllAnswerSets() {
+		String program = "d(1). d(2). s(X) :- d(X), not p(X), b. t(2) :- d(X), not t(X), s(X). {p(X)} :- d(X)."
+				+ " q(X) :- d(X), not e, not r(2), not u(1). b.";
+		Set<AnswerSet> expected = AnswerSetsParser.parse("{ b, d(1), d(2), q(1), q(2), s(1), s(2), t(2) }"
+				+ " { b, d(1), d(2), q(1), q(2), p(2), s(1), t(2) } { b, d(1), d(2), q(1), q(2), p(1), p(2) }");
+		for (long seed = 0; seed < 10; seed++) {
+			SystemConfig cfg = new SystemConfig();
+			cfg.setEvaluateStratifiedPart(false);
+			cfg.setSeed(seed);
+			Alpha system = new AlphaImpl(cfg);
+			assertEquals(expected, system.solve(system.readProgramString(program)).collect(Collectors.toSet()), "seed " + seed);
+		}
+	}
+
+	/**
 	 * Verifies that no stratified evaluation is performed up-front when disabled in config.
 	 */
 	@Test

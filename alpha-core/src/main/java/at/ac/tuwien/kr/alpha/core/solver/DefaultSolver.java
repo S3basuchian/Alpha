@@ -903,7 +903,12 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			// that can give support (one occurring in a head-bearing rule) is added; retraction only removes
 			// support. Keep it as a droppable nogood carrying that condition instead of purging it every shot.
 			NoGood conditional = NoGood.learnt(reasons);
-			conditional.setRetractionDeps((java.util.BitSet) foundednessCondition.clone());
+			java.util.BitSet condition = (java.util.BitSet) foundednessCondition.clone();
+			// The justified atom itself may be over a predicate that occurs in no head-bearing rule (only in
+			// constraints, or only as facts): it is then missing from foundednessCondition, yet a fact (or, in a
+			// session that accepts them, a rule) added for it gives it support and falsifies this nogood.
+			condition.set(RetractionDeps.predicateBit(atomStore.get(atomToJustify).getPredicate()));
+			conditional.setRetractionDeps(condition);
 			conditional.markConditionalCompletion();
 			return conditional;
 		}

@@ -202,7 +202,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// only add restrictions and don't weaken anything — they are sound to add between shots.
 		// Until learned-nogood provenance tracking lands, reject head-bearing rule extension; users
 		// wanting to rewrite rules can call reset() first.
-		if (atomStore != null) {
+		if (atomStore != null && !HEAD_RULES) {
 			for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<?> r : program.getRules()) {
 				if (!r.isConstraint()) {
 					throw new IllegalStateException(
@@ -226,7 +226,10 @@ public final class AlphaSessionImpl implements AlphaSession {
 			// No persistent state yet; nothing to track.
 			return;
 		}
-		if (program.getRules().isEmpty()) {
+		// Facts with interval terms (d(1..3).) must be expanded by normalization: send them the rule-fragment way.
+		boolean needsNormalization = program.getFacts().stream().anyMatch(f -> f.getTerms().stream()
+				.anyMatch(t -> t instanceof at.ac.tuwien.kr.alpha.api.programs.terms.IntervalTerm));
+		if (program.getRules().isEmpty() && !needsNormalization) {
 			pendingFacts.addAll(program.getFacts());
 		} else {
 			// Constraints-only fragment (head-bearing rules were blocked above). Route through the
@@ -284,6 +287,25 @@ public final class AlphaSessionImpl implements AlphaSession {
 			// persistent grounder before the rebuild path runs.
 			pendingFacts.removeIf(f -> f.equals(fact));
 		}
+		// A fact may also sit in a not-yet-applied rule fragment (a fragment with rules goes to pendingRuleFragments
+		// as a whole). Retractions are applied before fragments, so it would otherwise re-enter the grounder.
+		if (!pendingRuleFragments.isEmpty()) {
+			Set<Atom> retracted = new HashSet<>();
+			facts.forEach(retracted::add);
+			for (int i = 0; i < pendingRuleFragments.size(); i++) {
+				ASPCore2Program fragment = pendingRuleFragments.get(i);
+				ASPCore2ProgramBuilder filtered = Programs.builder();
+				for (Atom f : fragment.getFacts()) {
+					if (!retracted.contains(f)) {
+						filtered.addFact(f);
+					}
+				}
+				filtered.addRules(fragment.getRules());
+				filtered.addInlineDirectives(fragment.getInlineDirectives());
+				filtered.addTestCases(fragment.getTestCases());
+				pendingRuleFragments.set(i, filtered.build());
+			}
+		}
 	}
 
 	@Override
@@ -338,6 +360,14 @@ public final class AlphaSessionImpl implements AlphaSession {
 			grounder.selectiveWakeUpForNewFacts(changedFactPredicates);
 			changedFactPredicates.addAll(fragmentFactPredicates);
 			fragmentFactPredicates.clear();
+			// EXPERIMENT (head-bearing rule addition): a new defining rule for p gives p new support exactly like a
+			// new fact over p does, so it breaks the same conditions (completion nogoods of p, every foundedness
+			// nogood whose condition mentions p, and what was learned through them).
+			// alpha.test.unsoundHeadRulesNoBreak: UNSOUND fuzz control (rule addition breaks no condition).
+			if (!Boolean.getBoolean("alpha.test.unsoundHeadRulesNoBreak")) {
+				changedFactPredicates.addAll(fragmentHeadPredicates);
+			}
+			fragmentHeadPredicates.clear();
 			if (!newRules.isEmpty()) {
 				grounder.selectiveWakeUpForNewRules(newRules);
 			}
@@ -469,6 +499,16 @@ public final class AlphaSessionImpl implements AlphaSession {
 	/** EXPERIMENT (closed-world retention): predicates of facts that arrived inside rule fragments this shot. */
 	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> fragmentFactPredicates = new HashSet<>();
 
+	/**
+	 * EXPERIMENT ({@code -Dalpha.session.headRules=true}): accept head-bearing rules between shots. Monotone rule
+	 * addition: rule-local structural nogoods and everything learned from them are kept; conditions over the new
+	 * rule's head predicate are broken as by an added fact.
+	 */
+	static final boolean HEAD_RULES = Boolean.getBoolean("alpha.session.headRules");
+
+	/** EXPERIMENT (head-bearing rule addition): head predicates of rules added this shot. */
+	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> fragmentHeadPredicates = new HashSet<>();
+
 	/** Predicates of facts retracted since the last shot (closed-world foundedness conditions they break). */
 	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> retractedFactPredicates = new HashSet<>();
 
@@ -485,9 +525,32 @@ public final class AlphaSessionImpl implements AlphaSession {
 			InternalProgram intern = (InternalProgram) alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
 			grounder.extendWithRules(intern.getRules());
 			allNewRules.addAll(intern.getRules());
-			if (!intern.getFacts().isEmpty()) {
-				grounder.extendWithFacts(intern.getFacts());
-				for (Atom fact : intern.getFacts()) {
+			for (CompiledRule rule : intern.getRules()) {
+				if (rule.isConstraint()) {
+					continue;
+				}
+				// Closed-world condition set grows with the program (see rebuildPersistentState); the shared BitSet
+				// is cloned into each foundedness nogood at creation, so this only affects future ones.
+				markSupportPredicate(rule.getHeadAtom().getPredicate());
+				for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getPositiveBody()) {
+					markSupportPredicate(literal.getPredicate());
+				}
+				for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getNegativeBody()) {
+					markSupportPredicate(literal.getPredicate());
+				}
+				fragmentHeadPredicates.add(rule.getHeadAtom().getPredicate());
+			}
+			// The expanded facts (getFactsByPredicate evaluates intervals such as d(1..3)), not the raw getFacts().
+			List<Atom> facts = new ArrayList<>();
+			for (java.util.Map.Entry<at.ac.tuwien.kr.alpha.api.programs.Predicate, java.util.LinkedHashSet<at.ac.tuwien.kr.alpha.commons.substitutions.Instance>> e
+					: intern.getFactsByPredicate().entrySet()) {
+				for (at.ac.tuwien.kr.alpha.commons.substitutions.Instance instance : e.getValue()) {
+					facts.add(at.ac.tuwien.kr.alpha.commons.programs.atoms.Atoms.newBasicAtom(e.getKey(), instance.terms));
+				}
+			}
+			if (!facts.isEmpty()) {
+				grounder.extendWithFacts(facts);
+				for (Atom fact : facts) {
 					fragmentFactPredicates.add(fact.getPredicate());
 				}
 			}

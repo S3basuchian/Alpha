@@ -46,9 +46,9 @@ public class EnumerationAtom extends AbstractAtom implements BasicAtom {
 		ENUMERATIONS.clear();
 	}
 
-	private Integer getEnumerationIndex(Term identifier, Term enumerationTerm) {
-		ENUMERATIONS.putIfAbsent(identifier, new HashMap<>());
-		HashMap<Term, Integer> enumeratedTerms = ENUMERATIONS.get(identifier);
+	private static Integer getEnumerationIndex(java.util.Map<Term, HashMap<Term, Integer>> enumerations, Term identifier, Term enumerationTerm) {
+		enumerations.putIfAbsent(identifier, new HashMap<>());
+		HashMap<Term, Integer> enumeratedTerms = enumerations.get(identifier);
 		Integer assignedInteger = enumeratedTerms.get(enumerationTerm);
 		if (assignedInteger == null) {
 			int enumerationIndex = enumeratedTerms.size() + 1;
@@ -69,12 +69,21 @@ public class EnumerationAtom extends AbstractAtom implements BasicAtom {
 	 * @return a new substitution where the third term of the enumeration atom is bound to an integer.
 	 */
 	public Substitution addEnumerationIndexToSubstitution(Substitution substitution) {
+		return addEnumerationIndexToSubstitution(substitution, ENUMERATIONS);
+	}
+
+	/**
+	 * As {@link #addEnumerationIndexToSubstitution(Substitution)}, but with the enumeration state held by the caller
+	 * (one map per grounder). The global map is cleared by every program normalization, which corrupted the indices of
+	 * a live session whenever a later fragment (or any other program in the JVM) was normalized.
+	 */
+	public Substitution addEnumerationIndexToSubstitution(Substitution substitution, java.util.Map<Term, HashMap<Term, Integer>> enumerations) {
 		Term idTerm = this.getTerms().get(0).substitute(substitution);
 		Term enumerationTerm = this.getTerms().get(1).substitute(substitution);
 		if (!enumerationTerm.isGround()) {
 			throw new RuntimeException("Enumeration term is not ground after substitution. Should not happen.");
 		}
-		Integer enumerationIndex = getEnumerationIndex(idTerm, enumerationTerm);
+		Integer enumerationIndex = getEnumerationIndex(enumerations, idTerm, enumerationTerm);
 		BasicSubstitution retVal = new BasicSubstitution(substitution);
 		retVal.put((VariableTerm) getTerms().get(2), Terms.newConstant(enumerationIndex));
 		return retVal;

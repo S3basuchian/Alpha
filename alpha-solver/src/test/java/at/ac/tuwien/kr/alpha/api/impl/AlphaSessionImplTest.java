@@ -1391,6 +1391,102 @@ public class AlphaSessionImplTest {
 		}
 	}
 
+	/**
+	 * Program normalization used to clear the JVM-global enumeration indices that the aggregate encodings rely on. A
+	 * later fragment (here an unrelated constraint) therefore reset them, and the next element tuple of the base
+	 * program's aggregate got an index already in use: the count stayed at 2 and {@code t(4)} was lost.
+	 */
+	@Test
+	public void aggregateKeepsCountingAfterALaterFragment() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("d(4). r(1). r(2). t(X) :- d(X), r(X), #count{Y: r(Y)} >= 3.");
+		assertEquals(1, collect(session).size());
+		session.add(":- e.");
+		assertEquals(1, collect(session).size());
+		session.add("r(4).");
+		assertEquals(AnswerSetsParser.parse("{ d(4), r(1), r(2), r(4), t(4) }"), collect(session));
+	}
+
+	/**
+	 * Aggregate ids used to restart at 1 in every normalization, so an aggregate in a later fragment shared the
+	 * internal predicates of an earlier one and the two counts were merged (clingo: 8 answer sets; the session gave 1).
+	 */
+	@Test
+	public void aggregatesOfSeparateFragmentsStayApart() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("p(1). p(2). p(3). q(1). q(2). {a(X)} :- p(X). {b(X)} :- q(X). c :- #count{X: a(X)} >= 2.");
+		assertEquals(32, collect(session).size());
+		session.add(":- #count{X: b(X)} >= 1.");
+		assertEquals(8, collect(session).size());
+	}
+
+	/**
+	 * Closed-world retention: a foundedness nogood for {@code q}, a predicate that occurs in constraints only, used to
+	 * carry a condition without {@code q}'s own bit, so it (and what was learned through it) survived the addition of
+	 * the fact {@code q}. clingo: 253 answer sets; the session gave 199.
+	 */
+	@Test
+	public void foundednessNoGoodOfConstraintOnlyPredicateDroppedWhenItBecomesAFact() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("d(1). d(2). d(3). {c(X)} :- d(X). {g(X)} :- d(X). {e(X)} :- d(X).");
+		session.add(":- not q, c(X), g(Y), e(X).");
+		session.add(":- c(X), g(Y), not e(X).");
+		collect(session);
+		session.add("q.");
+		assertEquals(253, collect(session).size());
+	}
+
+	/** A fact inside a not-yet-solved fragment that also holds rules must be retractable before the next solve. */
+	@Test
+	public void factOfPendingRuleFragmentCanBeRetracted() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("{a}.");
+		assertEquals(2, collect(session).size());
+		session.add(":- a, c. b.");
+		session.removeFacts("b.");
+		assertEquals(AnswerSetsParser.parse("{ } { a }"), collect(session));
+	}
+
+	/** Facts with interval terms added after the first solve must be expanded like in the initial program. */
+	@Test
+	public void intervalFactsAddedAfterFirstSolve() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("{a}.");
+		assertEquals(2, collect(session).size());
+		session.add("d(1..3).");
+		assertEquals(AnswerSetsParser.parse("{ d(1), d(2), d(3) } { a, d(1), d(2), d(3) }"), collect(session));
+	}
+
+	/**
+	 * A session never evaluates the stratified part up front, so the justification analysis decides foundedness for
+	 * every atom. It used to learn {t(2)} here and the very first shot lost one of the three answer sets.
+	 */
+	@Test
+	public void firstShotKeepsAnswerSetsThatNeedJustification() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("d(1). d(2). s(X) :- d(X), not p(X), b. t(2) :- d(X), not t(X), s(X). {p(X)} :- d(X)."
+				+ " q(X) :- d(X), not e, not r(2), not u(1). b.");
+		assertEquals(AnswerSetsParser.parse("{ b, d(1), d(2), q(1), q(2), s(1), s(2), t(2) }"
+				+ " { b, d(1), d(2), q(1), q(2), p(2), s(1), t(2) } { b, d(1), d(2), q(1), q(2), p(1), p(2) }"), collect(session));
+	}
+
+	/**
+	 * Positive loop p(1) -> pp -> p(1) plus a fact added after an enumerating shot: justification analysis learned
+	 * the nogood {p(1)} (dropping the X=3 support of p(1)) and the session lost the answer set with r(2), r(3).
+	 */
+	@Test
+	public void positiveLoopKeepsAnswerSetAfterFactAddition() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("d(2). d(3). q(2). p(X) :- q(X), d(X). pp :- p(Y).");
+		session.add("u(X) :- d(X), not s(X), not r(1). p(1) :- d(X), r(X), pp, not t(X). {r(X)} :- d(X), u(X).");
+		assertEquals(4, collect(session).size());
+		session.add("t(2).");
+		assertEquals(AnswerSetsParser.parse("{ d(2), d(3), p(2), pp, q(2), t(2), u(2), u(3) }"
+				+ " { d(2), d(3), p(2), pp, q(2), r(2), t(2), u(2), u(3) }"
+				+ " { d(2), d(3), p(1), p(2), pp, q(2), r(3), t(2), u(2), u(3) }"
+				+ " { d(2), d(3), p(1), p(2), pp, q(2), r(2), r(3), t(2), u(2), u(3) }"), collect(session));
+	}
+
 	// --- helper ---------------------------------------------------------
 
 	/**

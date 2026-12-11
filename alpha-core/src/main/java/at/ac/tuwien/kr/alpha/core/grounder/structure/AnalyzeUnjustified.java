@@ -39,17 +39,29 @@ import at.ac.tuwien.kr.alpha.core.solver.ThriceTruth;
  */
 public class AnalyzeUnjustified {
 	private static final Logger LOGGER = LoggerFactory.getLogger(AnalyzeUnjustified.class);
-	private final CompiledProgram programAnalysis;
+	/**
+	 * Defining rules per head predicate. A mutable copy of the program's map so that a session can add
+	 * head-bearing rules between shots ({@link #addDefiningRule}); justification analysis must see every rule
+	 * that can support an atom, or it derives foundedness nogoods that are too strong.
+	 */
+	private final Map<Predicate, LinkedHashSet<CompiledRule>> definingRules = new java.util.HashMap<>();
 	private final AtomStore atomStore;
 	private final Map<Predicate, LinkedHashSet<Instance>> factsFromProgram;
 	private int renamingCounter;
 	private int padDepth;
 
 	public AnalyzeUnjustified(CompiledProgram programAnalysis, AtomStore atomStore, Map<Predicate, LinkedHashSet<Instance>> factsFromProgram) {
-		this.programAnalysis = programAnalysis;
+		for (Map.Entry<Predicate, LinkedHashSet<CompiledRule>> e : programAnalysis.getPredicateDefiningRules().entrySet()) {
+			definingRules.put(e.getKey(), new LinkedHashSet<>(e.getValue()));
+		}
 		this.atomStore = atomStore;
 		this.factsFromProgram = factsFromProgram;
 		padDepth = 0;
+	}
+
+	/** Session mode: a head-bearing rule added between shots becomes a possible support. */
+	public void addDefiningRule(CompiledRule rule) {
+		definingRules.computeIfAbsent(rule.getHeadAtom().getPredicate(), k -> new LinkedHashSet<>()).add(rule);
 	}
 
 	private Map<Predicate, List<Atom>> assignedAtoms;
@@ -264,7 +276,30 @@ public class AnalyzeUnjustified {
 
 			Set<Unifier> vYpUN = new LinkedHashSet<>();
 			vYpUN.addAll(vYp);
-			vYpUN.addAll(vN);
+			// An exclusion sigmaN only removes instances of b*sigmaY that it actually covers. If it is inconsistent
+			// with sigmaY (e.g. sigmaN = {X->2} while sigmaY = {X->3}), it excludes nothing here; adding it anyway made
+			// b*sigmaY look excluded whenever b*sigmaY does not mention the bound variable (LitSet#coversNothing), so a
+			// rule instance that could still support the atom was dropped from the explanation and the justification
+			// nogood came out too strong (lost answer sets). Likewise, sigmaN binding a variable that neither occurs in b
+			// nor is fixed by sigmaY leaves other values of that variable open, so it excludes no atom of b either.
+			// Dropping an exclusion only adds atoms to justify (more reasons, a weaker nogood), which is always sound.
+			Set<VariableTerm> variablesOfB = new HashSet<>(b.getOccurringVariables());
+			for (Unifier sigmaN : vN) {
+				Unifier merged = Unifier.mergeIntoLeft(sigmaN, sigmaY);
+				if (merged == null) {
+					continue;
+				}
+				boolean coversInstancesOfB = true;
+				for (VariableTerm variable : sigmaN.getMappedVariables()) {
+					if (!variablesOfB.contains(variable) && !sigmaY.isVariableSet(variable)) {
+						coversInstancesOfB = false;
+						break;
+					}
+				}
+				if (coversInstancesOfB) {
+					vYpUN.add(merged);
+				}
+			}
 			LitSet toJustify = new LitSet(bSigmaY, vYpUN);
 			if (!toJustify.coversNothing()) {
 				log("New litset to do: {}", toJustify);
@@ -389,7 +424,7 @@ public class AnalyzeUnjustified {
 			}
 		}
 
-		HashSet<CompiledRule> rulesDefiningPredicate = programAnalysis.getPredicateDefiningRules().get(predicate);
+		HashSet<CompiledRule> rulesDefiningPredicate = definingRules.get(predicate);
 		if (rulesDefiningPredicate != null) {
 			for (CompiledRule nonGroundRule : rulesDefiningPredicate) {
 				definingRulesAndFacts.add(new FactOrNonGroundRule(nonGroundRule));

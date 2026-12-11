@@ -42,13 +42,17 @@ public final class AggregateRewritingContext {
 	private static final ST AGGREGATE_ARGS_FUNCTION_SYMBOL = new ST("<id>_args");
 	private static final ST AGGREGATE_ARGS_NOARGS_CONST = new ST("<id>_no_args");
 
-	private int idCounter;
+	/**
+	 * Aggregate ids are unique per JVM, not per program: a session normalizes each added fragment on its own, and
+	 * per-program ids (restarting at 1) made a later fragment's aggregate reuse the internal predicates of an
+	 * earlier one (e.g. both "count_1_..."), merging two unrelated aggregates.
+	 */
+	private static final java.util.concurrent.atomic.AtomicInteger ID_COUNTER = new java.util.concurrent.atomic.AtomicInteger();
 	private Map<AggregateLiteral, AggregateInfo> aggregateInfos = new HashMap<>(); // Maps aggregate literals to their respective AggregateInfo.
 	private Map<ImmutablePair<AggregateFunctionSymbol, ComparisonOperator>, Set<AggregateInfo>> aggregateFunctionsToRewrite = new LinkedHashMap<>();
 	private List<Rule<Head>> rulesWithAggregates = new ArrayList<>();
 
 	public AggregateRewritingContext() {
-		idCounter = 0;
 	}
 
 	/**
@@ -87,7 +91,7 @@ public final class AggregateRewritingContext {
 
 	private void registerAggregateLiteral(AggregateLiteral lit, Set<VariableTerm> globalVariables) {
 		AggregateAtom atom = lit.getAtom();
-		String id = atom.getAggregateFunction().toString().toLowerCase() + "_" + (++idCounter);
+		String id = atom.getAggregateFunction().toString().toLowerCase() + "_" + ID_COUNTER.incrementAndGet();
 		AggregateInfo info = new AggregateInfo(id, lit, globalVariables);
 		if (aggregateInfos.containsKey(lit)) {
 			throw oops("AggregateInfo for AggregateLiteral already existing.");
