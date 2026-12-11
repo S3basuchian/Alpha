@@ -43,6 +43,8 @@ public final class RuleAddClingoFuzz {
 	static final boolean AGG = !Boolean.getBoolean("fuzz.noAggregates");
 	/** Known base-Alpha bugs (wrong in one-shot Alpha too): negated aggregates; aggregates in choice-rule bodies (crash). */
 	static final boolean BASE_BUGS = Boolean.getBoolean("fuzz.baseBugs");
+	/** Also retract rules and constraints (AlphaSessionImpl#removeRules) and re-add retracted ones. */
+	static final boolean RULE_RETRACT = Boolean.getBoolean("fuzz.ruleRetract");
 	boolean noAggNow;
 
 	static String canon(AnswerSet as) {
@@ -188,6 +190,7 @@ public final class RuleAddClingoFuzz {
 			return t;
 		});
 		long errors = 0, sessions = 0, comparisons = 0, enums = 0, ruleAdds = 0, retractions = 0, unsat = 0, skipped = 0, divergences = 0, baseBugs = 0, timeouts = 0;
+		long ruleRetractions = 0, ruleRetractionsRefused = 0, ruleReAdds = 0;
 		outer:
 		while (System.currentTimeMillis() < deadline) {
 			long sessionSeed = seed++;
@@ -203,6 +206,10 @@ public final class RuleAddClingoFuzz {
 			for (int i = 0; i < initialRules; i++) {
 				rules.add(g.rule());
 			}
+			if (RULE_RETRACT && !rules.isEmpty() && rnd.nextBoolean() && !rules.get(rules.size() - 1).contains("#")) {
+				// A twin in the initial program; an instance (X replaced) is ground, so it takes the grounder's bootstrap path.
+				rules.add(twin(rules.get(rules.size() - 1), rnd, g.dom));
+			}
 			for (int i = rnd.nextInt(4); i > 0; i--) {
 				facts.add(g.fact());
 			}
@@ -212,13 +219,76 @@ public final class RuleAddClingoFuzz {
 			session.add(init);
 			trace.add("ADD " + init);
 			sessions++;
+			List<String> retracted = new ArrayList<>();
+			if (RULE_RETRACT && rnd.nextBoolean()) {
+				// A solve whose stream is never consumed: the grounder exists but has not ground anything yet.
+				try {
+					session.solve();
+				} catch (RuntimeException e) {
+					errors++;
+					System.out.println("EXCEPTION session-seed=" + sessionSeed + " lazy solve: " + e);
+					continue outer;
+				}
+				trace.add("SOLVELAZY");
+			}
+			if (RULE_RETRACT && !rules.isEmpty() && rnd.nextInt(3) == 0) {
+				// Retraction before the first solve.
+				String r = rnd.nextBoolean() ? rules.get(rules.size() - 1) : rules.get(rnd.nextInt(rules.size()));
+				try {
+					((at.ac.tuwien.kr.alpha.api.impl.AlphaSessionImpl) session).removeRules(r);
+					rules.removeIf(x -> sameRule(alpha, x, r));
+					retracted.add(r);
+					trace.add("RDEL " + r);
+					ruleRetractions++;
+				} catch (UnsupportedOperationException refused) {
+					ruleRetractionsRefused++;
+				}
+			}
 			int shots = 4 + rnd.nextInt(10);
 			for (int shot = 0; shot < shots; shot++) {
 				if (shot > 0) {
+					if (RULE_RETRACT && rnd.nextInt(6) == 0) {
+						// A solve whose stream is never consumed: the grounder exists but has not ground anything yet.
+						try {
+							session.solve();
+						} catch (RuntimeException e) {
+							errors++;
+							System.out.println("EXCEPTION session-seed=" + sessionSeed + " lazy solve: " + e);
+							continue outer;
+						}
+						trace.add("SOLVELAZY");
+					}
 					int edits = 1 + rnd.nextInt(3);
 					for (int k = 0; k < edits; k++) {
 						int c = rnd.nextInt(10);
-						if (c < 5) {
+						if (RULE_RETRACT && c == 2 && rules.stream().anyMatch(x -> !x.contains("#"))) {
+							// A twin of a rule: another text with (some of) the same ground nogoods, so that nogoods get shared.
+							List<String> plain = rules.stream().filter(x -> !x.contains("#")).collect(Collectors.toList());
+							String r = twin(plain.get(rnd.nextInt(plain.size())), rnd, g.dom);
+							rules.add(r);
+							session.add(r);
+							trace.add("ADD " + r);
+							ruleAdds++;
+						} else if (RULE_RETRACT && c >= 3 && c < 5) {
+							// Retract a rule or constraint of the program (sometimes one that is not in it).
+							String r = rules.isEmpty() || rnd.nextInt(8) == 0 ? g.rule() : rules.get(rnd.nextInt(rules.size()));
+							try {
+								((at.ac.tuwien.kr.alpha.api.impl.AlphaSessionImpl) session).removeRules(r);
+								rules.removeIf(x -> sameRule(alpha, x, r));
+								retracted.add(r);
+								trace.add("RDEL " + r);
+								ruleRetractions++;
+							} catch (UnsupportedOperationException refused) {
+								ruleRetractionsRefused++;
+							}
+						} else if (RULE_RETRACT && c == 9 && !retracted.isEmpty()) {
+							// Re-add a retracted rule (possibly within the shot that retracted it).
+							String r = retracted.get(rnd.nextInt(retracted.size()));
+							rules.add(r);
+							session.add(r);
+							trace.add("ADD " + r);
+							ruleReAdds++;
+						} else if (c < 5) {
 							String r = g.rule();
 							rules.add(r);
 							session.add(r);
@@ -246,7 +316,7 @@ public final class RuleAddClingoFuzz {
 				trace.add(enumerate ? "SOLVEALL" : "SOLVE");
 				final AlphaSession s = session;
 				Future<Object> fut = ex.submit(() -> enumerate
-						? s.solve().limit(LIMIT + 1).map(RuleAddClingoFuzz::canon).collect(Collectors.toCollection(TreeSet::new))
+						? s.solve().limit(LIMIT + 1).map(RuleAddClingoFuzz::canon).collect(Collectors.toList())
 						: s.solve().findFirst().map(RuleAddClingoFuzz::canon));
 				Object got;
 				try {
@@ -281,8 +351,11 @@ public final class RuleAddClingoFuzz {
 				if (enumerate) {
 					enums++;
 					@SuppressWarnings("unchecked")
-					Set<String> live = (Set<String>) got;
-					if (!live.equals(expected)) {
+					List<String> liveList = (List<String>) got;
+					Set<String> live = new TreeSet<>(liveList);
+					if (live.size() != liveList.size()) {
+						problem = "duplicate answer sets: " + liveList.size() + " enumerated, " + live.size() + " distinct";
+					} else if (!live.equals(expected)) {
 						problem = "answer sets differ: clingo " + expected.size() + " vs session " + live.size() + diff(expected, live);
 					}
 				} else {
@@ -311,9 +384,27 @@ public final class RuleAddClingoFuzz {
 				}
 			}
 		}
-		System.out.printf("RuleAddClingoFuzz heuristic=%s mode=%s sessions=%d comparisons=%d (enumerations %d, unsat %d, skipped>limit %d) rule-adds=%d retractions=%d divergences=%d base-alpha-mismatches=%d timeouts=%d exceptions=%d%n",
-				heuristic, System.getProperty("alpha.session.retention", "closedworld"), sessions, comparisons, enums, unsat, skipped, ruleAdds, retractions, divergences, baseBugs, timeouts, errors);
+		System.out.printf("RuleAddClingoFuzz heuristic=%s mode=%s sessions=%d comparisons=%d (enumerations %d, unsat %d, skipped>limit %d) rule-adds=%d retractions=%d rule-retractions=%d (refused %d) rule-re-adds=%d divergences=%d base-alpha-mismatches=%d timeouts=%d exceptions=%d%n",
+				heuristic, System.getProperty("alpha.session.retention", "closedworld"), sessions, comparisons, enums, unsat, skipped, ruleAdds, retractions, ruleRetractions, ruleRetractionsRefused, ruleReAdds, divergences, baseBugs, timeouts, errors);
 		System.exit(0);
+	}
+
+	/** Rules are matched as Alpha matches them in removeRules: by parsed text (the body is a set, so its order does not count). */
+	static boolean sameRule(Alpha alpha, String a, String b) {
+		return alpha.readProgramString(a).getRules().get(0).toString().equals(alpha.readProgramString(b).getRules().get(0).toString());
+	}
+
+	/** The rule with its body literals in another order, or with X replaced by a constant (an instance of it). */
+	static String twin(String rule, Random rnd, int dom) {
+		int sep = rule.indexOf(":-");
+		String head = rule.substring(0, sep);
+		String body = rule.substring(sep + 2, rule.length() - 1).trim();
+		if (rnd.nextBoolean() && rule.contains("X")) {
+			return rule.replaceAll("\\bX\\b", String.valueOf(1 + rnd.nextInt(dom)));
+		}
+		List<String> lits = new ArrayList<>(java.util.Arrays.asList(body.split(", ")));
+		java.util.Collections.shuffle(lits, rnd);
+		return head + ":- " + String.join(", ", lits) + ".";
 	}
 
 	static String diff(Set<String> expected, Set<String> live) {

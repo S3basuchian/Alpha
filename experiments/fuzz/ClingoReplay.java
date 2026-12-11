@@ -44,10 +44,16 @@ public final class ClingoReplay {
 						facts.add(st);
 					}
 				}
+			} else if (l.startsWith("RDEL ")) {
+				String r = l.substring(5).trim();
+				((at.ac.tuwien.kr.alpha.api.impl.AlphaSessionImpl) session).removeRules(r);
+				rules.removeIf(x -> RuleAddClingoFuzz.sameRule(new at.ac.tuwien.kr.alpha.api.impl.AlphaImpl(), x, r));
 			} else if (l.startsWith("DEL ")) {
 				String f = l.substring(4).trim();
 				session.removeFacts(f);
 				facts.remove(f);
+			} else if (l.equals("SOLVELAZY")) {
+				session.solve();
 			} else if (l.startsWith("SOLVE")) {
 				if (i < last) {
 					if (l.equals("SOLVEALL")) {

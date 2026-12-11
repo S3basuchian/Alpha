@@ -397,53 +397,91 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 	}
 
 	/**
-	 * EXPERIMENT (constraint retraction): detach static headless nogoods (a retracted constraint's instances)
-	 * from the watch lists. Unary ones only need their counter entry dropped: the retraction path clears the
-	 * whole assignment and re-asserts the surviving units, so an un-recorded unit simply is not re-forced.
+	 * Rule and constraint retraction: detach the given grounder-made nogoods (type STATIC or INTERNAL, with or without
+	 * head) from the watch lists. Other types are left alone: TRANSIENT ones are purged and LEARNT ones dropped by the
+	 * retraction reset that always follows. A nogood that is not in the store (never added, ignored as tautological, or
+	 * deferred after a level-0 conflict) is skipped. Unary ones only need their counter entry dropped: the reset clears
+	 * the whole assignment and re-asserts only the surviving units. The caller guarantees that no remaining rule, fact
+	 * or constraint produced a nogood equal to one passed here.
 	 */
 	@Override
 	public void removeStaticNoGoods(Collection<NoGood> noGoods) {
 		for (NoGood ng : noGoods) {
-			if (ng.hasHead()) {
-				continue;	// not a constraint nogood; leave headed nogoods alone
+			if (ng.getType() != Type.STATIC && ng.getType() != Type.INTERNAL) {
+				continue;
 			}
 			if (ng.isUnary()) {
 				counter.remove(ng);
 			} else if (ng.isBinary()) {
 				int lit0 = ng.getLiteral(0);
 				int lit1 = ng.getLiteral(1);
-				binaryWatches[lit0].removeOrdinaryNoGood(lit1);
-				binaryWatches[lit1].removeOrdinaryNoGood(lit0);
-				counter.remove(ng);
-			} else {
-				int[] wanted = new int[ng.size()];
-				for (int i = 0; i < ng.size(); i++) {
-					wanted[i] = ng.getLiteral(i);
-				}
-				java.util.Arrays.sort(wanted);
-				WatchedNoGood found = null;
-				outer:
-				for (int i = 0; i < ng.size(); i++) {
-					for (WatchedNoGood wng : watches(ng.getLiteral(i))) {
-						if (wng.size() != ng.size() || wng.getType() != ng.getType()) {
-							continue;
-						}
-						int[] have = new int[wng.size()];
-						for (int j = 0; j < wng.size(); j++) {
-							have[j] = wng.getLiteral(j);
-						}
-						java.util.Arrays.sort(have);
-						if (java.util.Arrays.equals(have, wanted)) {
-							found = wng;
-							break outer;
-						}
+				boolean removed;
+				if (ng.hasHead()) {
+					// Stored as headed on the body literal's list and as ordinary on the head literal's list (BinaryWatchList#add).
+					int head = ng.getHead();
+					int body = head == lit0 ? lit1 : lit0;
+					removed = binaryWatches[body].removeHeadedNoGood(head);
+					if (removed && !binaryWatches[head].removeOrdinaryNoGood(body)) {
+						throw oops("Headed binary nogood only half present in the watch lists: " + ng);
+					}
+				} else {
+					removed = binaryWatches[lit0].removeOrdinaryNoGood(lit1);
+					if (removed && !binaryWatches[lit1].removeOrdinaryNoGood(lit0)) {
+						throw oops("Binary nogood only half present in the watch lists: " + ng);
 					}
 				}
+				if (removed) {
+					counter.remove(ng);
+				}
+			} else {
+				WatchedNoGood found = findWatched(ng);
 				if (found != null) {
-					removeFromWatches(found);
+					counter.remove(found);
+					if (!removeByIdentity(watches(found.getLiteral(0)), found) || !removeByIdentity(watches(found.getLiteral(1)), found)) {
+						throw oops("Could not remove a retracted nogood from its watch lists: " + ng);
+					}
+					if (found.hasHead() && !removeByIdentity(watchesAlpha(found.getLiteralAtAlpha()), found)) {
+						throw oops("Could not remove a retracted nogood from its alpha watch list: " + ng);
+					}
 				}
 			}
 		}
+	}
+
+	/** The stored multi-ary nogood with the same type, head and literals as {@code ng}, or null. */
+	private WatchedNoGood findWatched(NoGood ng) {
+		int[] wanted = new int[ng.size()];
+		for (int i = 0; i < ng.size(); i++) {
+			wanted[i] = ng.getLiteral(i);
+		}
+		java.util.Arrays.sort(wanted);
+		for (int i = 0; i < ng.size(); i++) {
+			for (WatchedNoGood wng : watches(ng.getLiteral(i))) {
+				if (wng.size() != ng.size() || wng.getType() != ng.getType() || wng.hasHead() != ng.hasHead()
+						|| (ng.hasHead() && wng.getHead() != ng.getHead())) {
+					continue;
+				}
+				int[] have = new int[wng.size()];
+				for (int j = 0; j < wng.size(); j++) {
+					have[j] = wng.getLiteral(j);
+				}
+				java.util.Arrays.sort(have);
+				if (java.util.Arrays.equals(have, wanted)) {
+					return wng;
+				}
+			}
+		}
+		return null;
+	}
+
+	private static boolean removeByIdentity(ArrayList<WatchedNoGood> list, WatchedNoGood wng) {
+		for (int i = 0; i < list.size(); i++) {
+			if (list.get(i) == wng) {
+				list.remove(i);
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Tainted learned nogoods that {@link LearnedNoGoodDeletion} already detached: no longer to be purged. */
@@ -1050,6 +1088,19 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 				return assignment.assign(atomOf(otherLiteral), TRUE, this, strongDecisionLevel);
 			}
 			return null;
+		}
+
+		/** Removes one headed nogood whose head literal is {@code headLiteral} (stored on its body literal's list). */
+		boolean removeHeadedNoGood(int headLiteral) {
+			for (int i = 0; i < noGoodsWithHeadSize; i++) {
+				if (noGoodsWithHead[i] == headLiteral) {
+					System.arraycopy(noGoodsWithHead, i + 1, noGoodsWithHead, i, noGoodsWithHeadSize - i - 1);
+					noGoodsWithHeadSize--;
+					noGoodsWithHead[noGoodsWithHeadSize] = 0;
+					return true;
+				}
+			}
+			return false;
 		}
 
 		boolean removeOrdinaryNoGood(int otherLiteral) {

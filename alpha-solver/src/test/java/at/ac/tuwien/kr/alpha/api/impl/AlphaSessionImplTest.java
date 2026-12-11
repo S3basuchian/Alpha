@@ -1487,6 +1487,93 @@ public class AlphaSessionImplTest {
 				+ " { d(2), d(3), p(1), p(2), pp, q(2), r(2), r(3), t(2), u(2), u(3) }"), collect(session));
 	}
 
+	/**
+	 * Two constraints that ground to the same nogood share its id in the grounder's registry; retracting one of them
+	 * must keep the nogood for the other (the old constraint retraction removed it and gave 4 answer sets).
+	 */
+	@Test
+	public void retractingOneOfTwoConstraintsWithASharedNoGoodKeepsTheOther() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("{a}. {b}. :- a, b. :- b, a.");
+		assertEquals(3, collect(session).size());
+		assertEquals(1, session.removeRules(":- a, b."));
+		assertEquals(3, collect(session).size());
+		session.removeRules(":- b, a.");
+		assertEquals(4, collect(session).size());
+		session.add(":- a, b.");
+		assertEquals(3, collect(session).size());
+	}
+
+	/** An instance of a rule shares ground nogoods with the rule itself. */
+	@Test
+	public void retractingAConstraintKeepsAnInstanceOfIt() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("d(1). d(2). {p(X)} :- d(X). :- p(X), d(X). :- p(1).");
+		assertEquals(1, collect(session).size());
+		session.removeRules(":- p(X), d(X).");
+		assertEquals(AnswerSetsParser.parse("{ d(1), d(2) } { d(1), d(2), p(2) }"), collect(session));
+	}
+
+	@Test
+	public void retractingHeadBearingAndChoiceRules() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("d(1). d(2). {c(X)} :- d(X). p(X) :- c(X). :- d(X), not p(X).");
+		assertEquals(1, collect(session).size());
+		session.removeRules("p(X) :- c(X).");
+		assertEquals(0, collect(session).size());
+		session.add("p(1). p(2).");
+		assertEquals(4, collect(session).size());
+		session.removeRules("{c(X)} :- d(X).");
+		assertEquals(AnswerSetsParser.parse("{ d(1), d(2), p(1), p(2) }"), collect(session));
+		// Not in the program any more: ignored.
+		assertEquals(0, session.removeRules("{c(X)} :- d(X)."));
+	}
+
+	@Test
+	public void retractingRulesBeforeTheFirstSolveAndFromAPendingFragment() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("{a}. b :- a. :- not a.");
+		session.removeRules("b :- a.");
+		assertEquals(AnswerSetsParser.parse("{ a }"), collect(session));
+		session.add(":- a.");
+		session.removeRules(":- a.");
+		assertEquals(AnswerSetsParser.parse("{ a }"), collect(session));
+	}
+
+	/**
+	 * A solve whose stream is not consumed creates the grounder but does not bootstrap it; a ground rule retracted then
+	 * must not be ground by the later bootstrap (it was, and kept {@code :- a.} in force).
+	 */
+	@Test
+	public void retractingAGroundRuleAfterAnUnconsumedSolve() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("{a}. :- a.");
+		session.solve();
+		assertEquals(1, session.removeRules(":- a."));
+		assertEquals(AnswerSetsParser.parse("{ } { a }"), collect(session));
+	}
+
+	/** The parser names anonymous variables afresh each time, so such rules cannot be matched: refused. */
+	@Test
+	public void retractingRulesWithAnonymousVariablesIsRefused() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("p(1, 2). q :- p(_, 2).");
+		assertEquals(1, collect(session).size());
+		assertThrows(UnsupportedOperationException.class, () -> session.removeRules("q :- p(_, 2)."));
+		assertEquals(AnswerSetsParser.parse("{ p(1, 2), q }"), collect(session));
+	}
+
+	/** Aggregate rewriting cannot be traced back to source rules: retraction is refused and nothing changes. */
+	@Test
+	public void retractingRulesIsRefusedWithAggregates() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("d(1). d(2). {c(X)} :- d(X). :- #count{X : c(X)} > 1. q :- c(1).");
+		assertEquals(3, collect(session).size());
+		assertThrows(UnsupportedOperationException.class, () -> session.removeRules("q :- c(1)."));
+		assertEquals(3, collect(session).size());
+		assertEquals(1, collect(session).stream().filter(as -> as.toString().contains("q")).count());
+	}
+
 	// --- helper ---------------------------------------------------------
 
 	/**

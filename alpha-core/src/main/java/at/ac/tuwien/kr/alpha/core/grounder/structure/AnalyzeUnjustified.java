@@ -64,6 +64,14 @@ public class AnalyzeUnjustified {
 		definingRules.computeIfAbsent(rule.getHeadAtom().getPredicate(), k -> new LinkedHashSet<>()).add(rule);
 	}
 
+	/** Session mode: a retracted rule no longer supports anything. */
+	public void removeDefiningRule(CompiledRule rule) {
+		LinkedHashSet<CompiledRule> rules = definingRules.get(rule.getHeadAtom().getPredicate());
+		if (rules != null) {
+			rules.remove(rule);
+		}
+	}
+
 	private Map<Predicate, List<Atom>> assignedAtoms;
 
 	public Set<Literal> analyze(int atomToJustify, Assignment currentAssignment) {

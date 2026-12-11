@@ -995,39 +995,58 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 		}
 	}
 
-	/** EXPERIMENT (constraint retraction): rule id -> ids of nogoods registered from its ground instances (session mode). */
+	/** Rule retraction (session mode): rule id -> ids of the nogoods its ground instances produced, shared ids included. */
 	private final Map<Integer, Set<Integer>> ruleIdToNoGoodIds = new HashMap<>();
 
-	/** EXPERIMENT: find a known non-ground rule by its textual form. */
-	public CompiledRule findKnownRuleByString(String text) {
-		for (CompiledRule r : knownNonGroundRules.values()) {
-			if (r.toString().equals(text)) {
-				return r;
-			}
-		}
-		return null;
+	/** The non-ground rules (constraints included) the grounder currently instantiates. */
+	public java.util.Collection<CompiledRule> getKnownNonGroundRules() {
+		return java.util.Collections.unmodifiableCollection(knownNonGroundRules.values());
 	}
 
 	/**
-	 * EXPERIMENT (naive constraint retraction): stop instantiating the constraint and return the ids of the
-	 * nogoods its instances produced so far (forgotten from the registry so re-adding re-emits them).
+	 * Rule retraction (session mode): stop instantiating the given rules and return the ids of the nogoods that only they
+	 * produced. A nogood id is also produced by another source when deduplication merged an equal nogood of a remaining
+	 * rule or a fact's unit nogood into it; such ids are kept (in the store and in the registry), every other id of the
+	 * retracted rules is forgotten by the registry, so re-adding an equal rule later emits its nogoods afresh. The caller
+	 * removes the returned nogoods from the solver.
 	 */
-	public Set<Integer> retractConstraintExperimental(CompiledRule rule) {
+	public Set<Integer> retractRules(java.util.Collection<CompiledRule> rules) {
 		if (!sessionMode) {
-			throw new IllegalStateException("retractConstraintExperimental requires session mode");
+			throw new IllegalStateException("retractRules requires session mode");
 		}
-		knownNonGroundRules.remove(rule.getRuleId());
-		pendingFixedRules.removeIf(r -> r.getRuleId() == rule.getRuleId());
-		for (ArrayList<FirstBindingAtom> list : rulesUsingPredicateWorkingMemory.values()) {
-			list.removeIf(fba -> fba.rule.getRuleId() == rule.getRuleId());
+		Set<Integer> candidates = new LinkedHashSet<>();
+		for (CompiledRule rule : rules) {
+			int id = rule.getRuleId();
+			if (knownNonGroundRules.remove(id) == null) {
+				throw new IllegalStateException("retracting a rule the grounder does not know: " + rule);
+			}
+			pendingFixedRules.removeIf(r -> r.getRuleId() == id);
+			// Before the first getNoGoods (a solve whose stream was not consumed yet) bootstrap has not ground these.
+			if (fixedRules != null) {
+				fixedRules.removeIf(r -> r.getRuleId() == id);
+			}
+			for (ArrayList<FirstBindingAtom> list : rulesUsingPredicateWorkingMemory.values()) {
+				list.removeIf(fba -> fba.rule.getRuleId() == id);
+			}
+			if (!rule.isConstraint() && !"noJustRemove".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+				analyzeUnjustified.removeDefiningRule(rule);
+			}
+			Set<Integer> ids = ruleIdToNoGoodIds.remove(id);
+			if (ids != null) {
+				candidates.addAll(ids);
+			}
 		}
+		// Removing a rule can make another rule of the same head predicate the unique one; recompute before grounding.
 		uniqueHeadSetDirty = true;
-		Set<Integer> ids = ruleIdToNoGoodIds.remove(rule.getRuleId());
-		if (ids == null) {
-			ids = new LinkedHashSet<>();
+		// alpha.test.unsoundRuleRetract=noOwnership: UNSOUND fuzz control (shared nogoods are removed too).
+		if (!"noOwnership".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+			for (Set<Integer> ids : ruleIdToNoGoodIds.values()) {
+				candidates.removeAll(ids);
+			}
+			candidates.removeAll(factAtomToUnitNoGoodId.values());
 		}
-		registry.forget(ids);
-		return ids;
+		registry.forget(candidates);
+		return candidates;
 	}
 
 	@Override

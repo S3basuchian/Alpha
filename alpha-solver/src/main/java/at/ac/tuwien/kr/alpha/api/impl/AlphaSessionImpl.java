@@ -104,57 +104,172 @@ public final class AlphaSessionImpl implements AlphaSession {
 		return new ArrayList<>();
 	}
 
-	/** EXPERIMENT (constraint retraction): structural nogoods of retracted constraints, removed from the live store at the next solve. */
+	/** Rule retraction: nogoods only retracted rules produced, removed from the live store at the next solve. */
 	private final List<at.ac.tuwien.kr.alpha.core.common.NoGood> pendingStructuralRemovals = new ArrayList<>();
 
 	/**
-	 * EXPERIMENT (naive constraint retraction, not part of the paper's fragment): retract constraints that were
-	 * added before the last solve. Matches each constraint of the fragment against the grounder's known rules by
-	 * textual form; its nogood instances are removed from the store at the next solve, which then runs the
-	 * retraction reset (all learned nogoods dropped). Constraints still pending (never solved) are not handled.
+	 * Rule retraction: the source rules (by text) whose compiled rules are in the grounder, i.e. every rule of the
+	 * program at the last (re)build plus the rule fragments applied since. A fragment still pending is not in here.
 	 */
-	public int removeConstraintsExperimental(String aspCode) {
-		if (grounder == null) {
-			throw new IllegalStateException("removeConstraintsExperimental requires a solved session");
+	private final java.util.Map<String, at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head>> appliedSources = new java.util.LinkedHashMap<>();
+
+	/** Rule retraction: source rules (by text) retracted since the last solve whose compiled rules are in the grounder. */
+	private final Set<String> pendingRuleRetractions = new java.util.LinkedHashSet<>();
+
+	/** Test only: switches off one safety condition of rule retraction; deliberately UNSOUND, the fuzzer must notice. */
+	private static final String UNSOUND_RULE_RETRACT = System.getProperty("alpha.test.unsoundRuleRetract", "");
+
+	/** Rule retraction happened this shot: the boundary drops every learned nogood (no selective retention). */
+	private boolean ruleRetractionThisShot;
+
+	/** Rule retraction: source rule text -> texts of the compiled rules normalizing it alone yields. */
+	private final java.util.Map<String, Set<String>> compiledTextsOfSource = new java.util.HashMap<>();
+
+	/**
+	 * EXPERIMENT: retract rules and constraints (facts: {@link #removeFacts}). Each rule of {@code aspCode} is matched
+	 * by its text against the rules added so far; all copies of a matching rule are removed, a rule that is not in the
+	 * program is ignored. Takes effect at the next solve, in order with the adds and removals around it.
+	 *
+	 * <p>Soundness: a compiled rule is removed from the grounder only if no remaining source rule compiles to it, and a
+	 * ground nogood is removed from the solver only if no remaining rule or fact produced an equal one. The structural
+	 * nogoods left are those of the remaining program, and the next shot drops every learned nogood, so the solver
+	 * state is that of the remaining program after some of its grounding. To know which compiled rules a source rule
+	 * produced, each source rule is normalized on its own; this is refused (UnsupportedOperationException, nothing
+	 * changed) unless the grounder's rules are exactly what the source rules normalize to one by one, which fails for
+	 * aggregates (their rewriting names its predicates with a fresh id each time).
+	 *
+	 * @return the number of distinct rules removed
+	 */
+	public int removeRules(String aspCode) {
+		if (aspCode == null) {
+			throw new NullPointerException("aspCode must not be null");
 		}
-		NormalProgram normalized = alpha.normalizeProgram(alpha.readProgramString(aspCode));
-		InternalProgram intern = (InternalProgram) alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
-		// Keep the accumulated program in step, so a full rebuild (e.g. after a dl-0 UNSAT shot) does not
-		// resurrect the retracted constraint.
-		Set<String> textsToRemove = new HashSet<>();
-		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<?> r : alpha.readProgramString(aspCode).getRules()) {
-			textsToRemove.add(r.toString());
+		ASPCore2Program parsed = alpha.readProgramString(aspCode);
+		if (!parsed.getFacts().isEmpty()) {
+			throw new IllegalArgumentException("removeRules does not take facts (use removeFacts): " + parsed.getFacts());
+		}
+		Set<String> texts = new java.util.LinkedHashSet<>();
+		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> r : parsed.getRules()) {
+			// The parser numbers anonymous variables globally, so the same source text never matches twice.
+			if (java.util.regex.Pattern.compile("(?<![A-Za-z0-9_])_[0-9]+").matcher(r.toString()).find()) {
+				throw new UnsupportedOperationException("removeRules cannot match rules with anonymous variables (_); name them: " + r);
+			}
+			texts.add(r.toString());
+		}
+		if (grounder != null) {
+			Set<String> applied = new HashSet<>(texts);
+			applied.retainAll(appliedSources.keySet());
+			if (!applied.isEmpty()) {
+				checkCompiledRulesMatchSources();
+			}
 		}
 		ASPCore2Program current = programBuilder.build();
 		ASPCore2ProgramBuilder rebuilt = Programs.builder();
-		for (Atom f : current.getFacts()) {
-			rebuilt.addFact(f);
-		}
+		Set<String> present = new HashSet<>();
 		List<at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head>> kept = new ArrayList<>();
 		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> r : current.getRules()) {
-			if (!textsToRemove.contains(r.toString())) {
+			if (texts.contains(r.toString())) {
+				present.add(r.toString());
+			} else {
 				kept.add(r);
 			}
 		}
+		rebuilt.addFacts(current.getFacts());
 		rebuilt.addRules(kept);
 		rebuilt.addInlineDirectives(current.getInlineDirectives());
 		rebuilt.addTestCases(current.getTestCases());
 		this.programBuilder = rebuilt;
-		int removed = 0;
-		for (CompiledRule r : intern.getRules()) {
-			if (!r.isConstraint()) {
-				throw new IllegalArgumentException("only constraints can be retracted: " + r);
+		// A not yet applied fragment loses the rule too (it was added before this retraction).
+		for (int i = 0; i < pendingRuleFragments.size(); i++) {
+			ASPCore2Program fragment = pendingRuleFragments.get(i);
+			ASPCore2ProgramBuilder filtered = Programs.builder();
+			filtered.addFacts(fragment.getFacts());
+			for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> r : fragment.getRules()) {
+				if (!texts.contains(r.toString())) {
+					filtered.addRule(r);
+				}
 			}
-			CompiledRule known = grounder.findKnownRuleByString(r.toString());
-			if (known == null) {
-				continue;
-			}
-			Set<Integer> ids = grounder.retractConstraintExperimental(known);
-			pendingStructuralRemovals.addAll(sessionGrounder.gcRetractedConstraintNoGoods(ids));
-			retractionThisShot = true;
-			removed++;
+			filtered.addInlineDirectives(fragment.getInlineDirectives());
+			filtered.addTestCases(fragment.getTestCases());
+			pendingRuleFragments.set(i, filtered.build());
 		}
-		return removed;
+		if (grounder != null) {
+			for (String text : texts) {
+				if (appliedSources.containsKey(text)) {
+					pendingRuleRetractions.add(text);
+				}
+			}
+		}
+		return present.size();
+	}
+
+	/** Texts of the compiled rules that normalizing this source rule on its own yields (cached). */
+	private Set<String> compiledTexts(at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> source) {
+		return compiledTextsOfSource.computeIfAbsent(source.toString(), k -> {
+			NormalProgram normalized = alpha.normalizeProgram(Programs.builder().addRule(source).build());
+			CompiledProgram compiled = alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
+			Set<String> out = new HashSet<>();
+			if (!compiled.getFacts().isEmpty()) {
+				// Facts made by normalization (aggregate encodings) are not traced; this entry makes the check below fail.
+				out.add("<facts from normalization>");
+			}
+			for (CompiledRule r : compiled.getRules()) {
+				out.add(r.toString());
+			}
+			return out;
+		});
+	}
+
+	/**
+	 * The ownership argument of {@link #removeRules} needs the grounder's rules to be exactly the union of what the
+	 * applied source rules normalize to one by one. Checked before anything is changed.
+	 */
+	private void checkCompiledRulesMatchSources() {
+		Set<String> expected = new HashSet<>();
+		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> source : appliedSources.values()) {
+			expected.addAll(compiledTexts(source));
+		}
+		Set<String> known = new HashSet<>();
+		for (CompiledRule r : grounder.getKnownNonGroundRules()) {
+			known.add(r.toString());
+		}
+		if (!expected.equals(known)) {
+			throw new UnsupportedOperationException("rule retraction is not supported in this session: its compiled rules cannot "
+					+ "be traced back to source rules (aggregates are rewritten with fresh names each time)");
+		}
+	}
+
+	/** Rule retraction, at the start of an incremental solve (before this shot's fragments are applied). */
+	private void applyPendingRuleRetractions() {
+		if (pendingRuleRetractions.isEmpty()) {
+			return;
+		}
+		checkCompiledRulesMatchSources();
+		Set<String> toRemove = new HashSet<>();
+		for (String text : pendingRuleRetractions) {
+			toRemove.addAll(compiledTexts(appliedSources.get(text)));
+		}
+		for (String text : pendingRuleRetractions) {
+			appliedSources.remove(text);
+		}
+		pendingRuleRetractions.clear();
+		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> source : appliedSources.values()) {
+			toRemove.removeAll(compiledTexts(source));
+		}
+		List<CompiledRule> rules = new ArrayList<>();
+		for (CompiledRule r : grounder.getKnownNonGroundRules()) {
+			if (toRemove.contains(r.toString())) {
+				rules.add(r);
+			}
+		}
+		// The retraction reset drops every learned nogood, even if no compiled rule goes (all were shared).
+		ruleRetractionThisShot = true;
+		retractionThisShot = true;
+		if (rules.isEmpty()) {
+			return;
+		}
+		Set<Integer> ids = grounder.retractRules(rules);
+		pendingStructuralRemovals.addAll(sessionGrounder.gcRetractedConstraintNoGoods(ids));
 	}
 
 	/**
@@ -355,6 +470,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 			// add-only shot: keep trail + learned nogoods + VSIDS, reset to dl 0) or, if a fact was retracted
 			// this shot, retract in place (clear the trail, drop learned nogoods, re-assert surviving units).
 			// Either way the grounder, the nogood store, and VSIDS are kept — no re-ingest, no rebuild.
+			applyPendingRuleRetractions();
 			List<CompiledRule> newRules = applyPendingRuleFragments();
 			Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> changedFactPredicates = applyPendingFacts();
 			grounder.selectiveWakeUpForNewFacts(changedFactPredicates);
@@ -377,6 +493,10 @@ public final class AlphaSessionImpl implements AlphaSession {
 				// so a constraint that grounds to a structurally-identical nogood is always emitted in its own right.
 				// (Also taken on every shot under the N_s-only ablation switch, see DROP_LEARNED_EVERY_SHOT.)
 				final boolean pendingStructuralRemovalsWereEmpty = pendingStructuralRemovals.isEmpty();
+				// alpha.test.unsoundRuleRetract=keepNoGoods: UNSOUND fuzz control (retracted rules' nogoods stay in the solver).
+				if (!pendingStructuralRemovals.isEmpty() && "keepNoGoods".equals(UNSOUND_RULE_RETRACT)) {
+					pendingStructuralRemovals.clear();
+				}
 				if (!pendingStructuralRemovals.isEmpty()) {
 					((DefaultSolver) liveSolver).removeStructuralNoGoods(pendingStructuralRemovals);
 					pendingStructuralRemovals.clear();
@@ -389,12 +509,16 @@ public final class AlphaSessionImpl implements AlphaSession {
 					}
 				}
 				retractedFactPredicates.clear();
-				if (retractionThisShot && !DROP_LEARNED_EVERY_SHOT && retractedAtoms != null && pendingStructuralRemovalsWereEmpty) {
+				if (ruleRetractionThisShot && "keepLearned".equals(UNSOUND_RULE_RETRACT)) {
+					// alpha.test.unsoundRuleRetract=keepLearned: UNSOUND fuzz control (learned nogoods survive rule retraction).
+					((DefaultSolver) liveSolver).resetForNewShot(sessionGrounder.survivingUnitNoGoods());
+				} else if (retractionThisShot && !ruleRetractionThisShot && !DROP_LEARNED_EVERY_SHOT && retractedAtoms != null && pendingStructuralRemovalsWereEmpty) {
 					((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods(), retractedAtoms);
 				} else {
 					((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods());
 				}
 				retractionThisShot = false;
+				ruleRetractionThisShot = false;
 			} else {
 				// Monotone (add-only) shot: full trail clear T ← ∅, purge the previous shot's enumeration and
 				// foundedness-tainted (TRANSIENT-tagged) nogoods, keep the sound LEARNT nogoods for cross-shot
@@ -414,6 +538,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// Cleared inside the live-solver branch; also clear here so a retraction that fell through to a
 		// (re)build path does not leak the flag into the next shot.
 		retractionThisShot = false;
+		ruleRetractionThisShot = false;
 		lastFilter = filter;
 
 		Stream<AnswerSet> stream = StreamSupport.stream(solver.spliterator(), false);
@@ -521,6 +646,9 @@ public final class AlphaSessionImpl implements AlphaSession {
 			return allNewRules;
 		}
 		for (ASPCore2Program fragment : pendingRuleFragments) {
+			for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> r : fragment.getRules()) {
+				appliedSources.put(r.toString(), r);
+			}
 			NormalProgram normalized = alpha.normalizeProgram(fragment);
 			InternalProgram intern = (InternalProgram) alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
 			grounder.extendWithRules(intern.getRules());
@@ -570,6 +698,10 @@ public final class AlphaSessionImpl implements AlphaSession {
 		this.pendingRuleFragments.clear();
 		this.pendingRetractions.clear();
 		this.lastFilter = null;
+		this.appliedSources.clear();
+		this.pendingRuleRetractions.clear();
+		this.pendingStructuralRemovals.clear();
+		this.ruleRetractionThisShot = false;
 	}
 
 	/** Closed-world retention: an added or a retracted fact over this predicate breaks the foundedness condition. */
@@ -623,5 +755,13 @@ public final class AlphaSessionImpl implements AlphaSession {
 
 		this.pendingFacts.clear();
 		this.pendingRuleFragments.clear();
+		// The grounder now holds exactly the program's rules; retractions recorded before are already in it.
+		this.appliedSources.clear();
+		for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<at.ac.tuwien.kr.alpha.api.programs.rules.heads.Head> r : program.getRules()) {
+			this.appliedSources.put(r.toString(), r);
+		}
+		this.pendingRuleRetractions.clear();
+		this.pendingStructuralRemovals.clear();
+		this.ruleRetractionThisShot = false;
 	}
 }
