@@ -18,6 +18,7 @@
 #   RUN_DIR      where the output trees go (default: repo root). Use one fresh directory per run.
 #   FRESH=1      replace output trees that already exist in RUN_DIR (default: refuse before submitting anything)
 #   DOMAINS      subset of the matrix domains (default: all)
+#   CONFIGS      subset of the configurations (default: all), e.g. only the Alpha columns after a code change
 #   SMOKE=1      run ext/smoke-test.sh on a compute node first (about 15 minutes) and stop if it fails
 #   PARTITION, NUM_SAMPLES, BASE_SEED, JOB_TIMEOUT, JOB_MEM, PYTHON   passed to setup.sh
 #   DLV2, IDLV2_CMD, PROASP_HOME   the external systems (defaults: the vendored copies under ext/vendor)

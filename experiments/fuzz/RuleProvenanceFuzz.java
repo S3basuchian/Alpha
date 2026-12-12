@@ -20,6 +20,8 @@ import java.util.stream.Collectors;
  * Usage: RuleProvenanceFuzz <seconds> <seed>   (needs -Dalpha.session.headRules=true; trace dir: -Dfuzz.traceDir)
  */
 public final class RuleProvenanceFuzz {
+	static final boolean LATE_RULES = Boolean.getBoolean("fuzz.lateRules");
+
 
 	public static void main(String[] args) throws Exception {
 		long deadline = System.currentTimeMillis() + Long.parseLong(args[0]) * 1000L;
@@ -49,9 +51,22 @@ public final class RuleProvenanceFuzz {
 			rules = new ArrayList<>(new java.util.LinkedHashSet<>(rules));
 			AlphaSessionImpl session = (AlphaSessionImpl) alpha.newSession();
 			List<String> trace = new ArrayList<>();
-			String init = String.join(" ", rules);
-			session.add(init);
-			trace.add("ADD " + init);
+			// fuzz.lateRules: only the choice rules form the base; the rest come after a first solve, so every
+			// retracted rule carries a provenance bit (base rules have none and force a drop-all).
+			if (LATE_RULES) {
+				String choices = String.join(" ", rules.subList(0, n));
+				String rest = String.join(" ", rules.subList(n, rules.size()));
+				session.add(choices);
+				trace.add("ADD " + choices);
+				session.solve().count();
+				trace.add("SOLVE");
+				session.add(rest);
+				trace.add("ADD " + rest);
+			} else {
+				String init = String.join(" ", rules);
+				session.add(init);
+				trace.add("ADD " + init);
+			}
 			sessions++;
 			List<String> removed = new ArrayList<>();
 			int shots = 6 + rnd.nextInt(10);

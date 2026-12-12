@@ -1,6 +1,7 @@
 package at.ac.tuwien.kr.alpha.api.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1614,6 +1615,26 @@ public class AlphaSessionImplTest {
 		assertThrows(UnsupportedOperationException.class, () -> session.removeRules("q :- c(1)."));
 		assertEquals(3, collect(session).size());
 		assertEquals(1, collect(session).stream().filter(as -> as.toString().contains("q")).count());
+	}
+
+	/**
+	 * Rule provenance: a base-program constraint carries no rule bit. Its twin added later (same ground nogood, body
+	 * in another order) is deduplicated into the base copy, so what is learned through that nogood after the base
+	 * constraint's retraction is unmarked and must not survive the twin's retraction.
+	 */
+	@Test
+	public void learnedThroughBaseRuleTwinIsDroppedWithTheTwin() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("y5 :- not x13. y3 :- y5. :- y5, y3, not x10.");
+		assertEquals(0, collect(session).size());
+		session.add(":- y3, y5, not x10.");
+		assertFalse(session.solve().findFirst().isPresent());
+		session.removeRules(":- y5, y3, not x10.");
+		assertFalse(session.solve().findFirst().isPresent());
+		session.removeRules(":- y3, y5, not x10.");
+		Set<AnswerSet> result = collect(session);
+		assertEquals(1, result.size());
+		assertTrue(result.iterator().next().toString().contains("y3"));
 	}
 
 	/** A fact added and retracted before its unit nogood ever reached the solver (unconsumed solve) stays retracted. */

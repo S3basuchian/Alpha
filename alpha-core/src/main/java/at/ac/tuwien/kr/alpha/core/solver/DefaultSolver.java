@@ -907,7 +907,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			// that can give support (one occurring in a head-bearing rule) is added; retraction only removes
 			// support. Keep it as a droppable nogood carrying that condition instead of purging it every shot.
 			NoGood conditional = NoGood.learnt(reasons);
-			java.util.BitSet condition = (java.util.BitSet) foundednessCondition.clone();
+			// With a cone, the condition is only the predicates the justified atom's support can depend on.
+			java.util.BitSet condition = foundednessCone != null
+					? (java.util.BitSet) foundednessCone.apply(atomStore.get(atomToJustify).getPredicate()).clone()
+					: (java.util.BitSet) foundednessCondition.clone();
 			// The justified atom itself may be over a predicate that occurs in no head-bearing rule (only in
 			// constraints, or only as facts): it is then missing from foundednessCondition, yet a fact (or, in a
 			// session that accepts them, a rule) added for it gives it support and falsifies this nogood.
@@ -920,6 +923,16 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	}
 
 	private java.util.BitSet foundednessCondition;
+
+	/**
+	 * Closed-world retention, optional refinement of {@link #foundednessCondition}: predicate -> the add and retract
+	 * bits of every predicate its support can depend on (see AlphaSessionImpl#foundednessCone). Null: global condition.
+	 */
+	private java.util.function.Function<at.ac.tuwien.kr.alpha.api.programs.Predicate, java.util.BitSet> foundednessCone;
+
+	public void setFoundednessCone(java.util.function.Function<at.ac.tuwien.kr.alpha.api.programs.Predicate, java.util.BitSet> cone) {
+		this.foundednessCone = cone;
+	}
 
 	/** Closed-world retention: see {@link #noGoodFromJustificationReasons}. */
 	public void setFoundednessCondition(java.util.BitSet supportPredicates) {

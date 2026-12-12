@@ -587,6 +587,8 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 			if (knownNonGroundRules.put(rule.getRuleId(), rule) != null) {
 				continue; // already known, skip
 			}
+			// Only rules added after bootstrap carry a provenance bit; retracting a base rule drops all learned nogoods.
+			provenanceRuleIds.add(rule.getRuleId());
 			// A new defining rule can make a previously unique-headed predicate non-unique (or, rarely, the
 			// reverse); force a recompute of the support-nogood-eligible set before the next grounding.
 			uniqueHeadSetDirty = true;
@@ -998,11 +1000,16 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 				// including ids it shares with other sources through registry deduplication.
 				Set<Integer> ids = ruleIdToNoGoodIds.computeIfAbsent(nonGroundRule.getRuleId(), k -> new LinkedHashSet<>());
 				java.util.BitSet ruleDeps = ruleDeps(nonGroundRule);
+				boolean untracked = !provenanceRuleIds.contains(nonGroundRule.getRuleId());
 				for (NoGood ng : generatedNoGoods) {
 					if (ruleDeps != null) {
 						ng.setRetractionDeps(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(ng.getRetractionDeps(), ruleDeps));
 					}
-					ids.add(registry.registerOne(ng, newNoGoods));
+					int id = registry.registerOne(ng, newNoGoods);
+					ids.add(id);
+					if (untracked) {
+						untrackedNoGoodIds.set(id);
+					}
 				}
 			} else {
 				registry.register(generatedNoGoods, newNoGoods);
@@ -1014,12 +1021,59 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	private final Map<Integer, java.util.BitSet> ruleDepsById = new HashMap<>();
 
 	/**
+	 * Ids of the rules that carry a provenance bit: those added by {@link #extendWithRules}, never the bootstrap
+	 * program's. A session that never adds rules (e.g. a program rebuilt every shot) so pays nothing for provenance.
+	 * Retracting an untracked rule must drop every learned nogood (see {@link #allRulesTracked}).
+	 */
+	private final Set<Integer> provenanceRuleIds = new HashSet<>();
+
+	/**
+	 * Ids of the nogoods some untracked (bootstrap-program) rule produced. Such a nogood carries no rule bit even when
+	 * a tracked rule also produces it (registry deduplication keeps the first copy), so what is learned through it is
+	 * unmarked: once the untracked rule is gone and the nogood lives on through a tracked twin, retracting the twin
+	 * must drop every learned nogood too (see {@link #producedUntrackedNoGood}).
+	 */
+	private final java.util.BitSet untrackedNoGoodIds = new java.util.BitSet();
+
+	/** Whether one of these nogood ids was ever produced by an untracked rule (see {@link #untrackedNoGoodIds}). */
+	public boolean producedUntrackedNoGood(java.util.Collection<Integer> noGoodIds) {
+		// alpha.test.unsoundRuleRetract=ignoreUntrackedTwins: UNSOUND fuzz control.
+		if ("ignoreUntrackedTwins".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+			return false;
+		}
+		for (int id : noGoodIds) {
+			if (untrackedNoGoodIds.get(id)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Whether every given rule carries a provenance bit, i.e. a selective (bit-based) learned-nogood drop is sound. */
+	public boolean allRulesTracked(java.util.Collection<CompiledRule> rules) {
+		// Deliberately ignores the noRuleBits control: under it the drop stays selective, without the bits (UNSOUND).
+		if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK) {
+			return false;
+		}
+		for (CompiledRule rule : rules) {
+			if (!provenanceRuleIds.contains(rule.getRuleId())) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean ruleDeps0Disabled() {
+		return !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK || "noRuleBits".equals(System.getProperty("alpha.test.unsoundRuleRetract"));
+	}
+
+	/**
 	 * The condition set every nogood of this rule's ground instances carries, so learned nogoods derived through them
 	 * are dropped when the rule is retracted (and only those). Null when retention does not track dependencies (then a
 	 * rule retraction drops every learned nogood). alpha.test.unsoundRuleRetract=noRuleBits: UNSOUND fuzz control.
 	 */
 	private java.util.BitSet ruleDeps(CompiledRule rule) {
-		if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK || "noRuleBits".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+		if (ruleDeps0Disabled() || !provenanceRuleIds.contains(rule.getRuleId())) {
 			return null;
 		}
 		return ruleDepsById.computeIfAbsent(rule.getRuleId(), id -> {

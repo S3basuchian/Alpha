@@ -14,6 +14,9 @@
 #
 # Env (all optional):
 #   DOMAINS       space-separated subset of the matrix domains (default: all)
+#   CONFIGS       space-separated subset of the configurations (default: every one the matrix lists); a matrix
+#                 cell outside it is skipped, e.g. CONFIGS="alpha-rebuilt alpha-nsonly alpha-selective
+#                 alpha-completion alpha-mss" reruns only the Alpha columns after a code change
 #   BASE_SEED     first seed (default 42); sample k uses seed BASE_SEED+k
 #   NUM_SAMPLES   random instances per size row (default 10; queens is deterministic and runs once per row)
 #   PARTITION     SLURM partition (default sunnycove)
@@ -48,11 +51,19 @@ for d in $DOMAINS; do
     [[ " $ALL_DOMAINS " == *" $d "* ]] || { echo "ERROR: unknown domain $d (matrix has: $ALL_DOMAINS)" >&2; exit 1; }
 done
 
+if [[ -n "${CONFIGS:-}" ]]; then
+    for c in $CONFIGS; do
+        found=0; for d in $DOMAINS; do for m in $(matrix_configs "$d"); do [[ "${m%@*}" == "$c" ]] && found=1; done; done
+        [[ "$found" == 1 ]] || { echo "ERROR: configuration $c is not in the matrix for domains: $DOMAINS" >&2; exit 1; }
+    done
+fi
+
 SEEDS=(); for ((k=0; k<NUM_SAMPLES; k++)); do SEEDS+=($((BASE_SEED + k))); done
 read_sizes() { grep -vE '^\s*(#|$)' "$HERE/$1.sizes"; }
 
 echo "==> repo root: $REPO_ROOT"
 echo "==> domains: $DOMAINS"
+echo "==> configurations: ${CONFIGS:-all in the matrix}"
 echo "==> seeds ${SEEDS[0]}..${SEEDS[${#SEEDS[@]}-1]} ($NUM_SAMPLES per size row)"
 
 # 1. Build.
@@ -142,6 +153,10 @@ echo "==> jobs (timeout ${JOB_TIMEOUT}s, mem ${JOB_MEM} MB, partition $PARTITION
 JOBS=""; total=0
 for d in $DOMAINS; do
     cfgs="$(matrix_configs "$d")"
+    if [[ -n "${CONFIGS:-}" ]]; then
+        cfgs="$(for c in $cfgs; do if [[ " $CONFIGS " == *" ${c%@*} "* ]]; then echo "$c"; fi; done | tr '\n' ' ')"
+        [[ -n "${cfgs// /}" ]] || continue
+    fi
     filters="$(for c in $cfgs; do [[ "$c" == *@* ]] && echo "${c#*@}" || echo "-"; done | sort -u)"
     for flt in $filters; do
         if [[ "$flt" == "-" ]]; then
