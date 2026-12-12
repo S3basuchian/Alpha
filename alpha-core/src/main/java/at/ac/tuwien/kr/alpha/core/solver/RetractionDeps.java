@@ -73,6 +73,23 @@ public final class RetractionDeps {
 		return (index - 1) * 2;
 	}
 
+	private static final java.util.Map<Integer, Integer> RULE_INDEX = new java.util.HashMap<>();
+
+	/**
+	 * Condition "the (compiled) rule with this id is in the program" (broken by retracting it). Every structural nogood
+	 * of the rule's ground instances carries it, so whatever is learned through them does too. Shares the dense index
+	 * space of {@link #factBit}; rule ids are never reused (a re-added rule gets a fresh one), so a bit is broken at
+	 * most once.
+	 */
+	public static synchronized int ruleBit(int ruleId) {
+		Integer index = RULE_INDEX.get(ruleId);
+		if (index == null) {
+			index = ++factCount;
+			RULE_INDEX.put(ruleId, index);
+		}
+		return (index - 1) * 2;
+	}
+
 	/** Condition "no fact of this predicate is retracted" (broken by retracting one). */
 	public static int predicateRetractBit(Object predicate) {
 		return predicateBit(java.util.Arrays.asList("retract", predicate));
@@ -102,9 +119,27 @@ public final class RetractionDeps {
 		if (a == b) {
 			return a;
 		}
+		if (contains(a, b)) {
+			return a;
+		}
+		if (contains(b, a)) {
+			return b;
+		}
 		BitSet r = (BitSet) a.clone();
 		r.or(b);
 		return r;
+	}
+
+	private static boolean contains(BitSet a, BitSet b) {
+		if (b.length() > a.length()) {
+			return false;
+		}
+		for (int i = b.nextSetBit(0); i >= 0; i = b.nextSetBit(i + 1)) {
+			if (!a.get(i)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public static BitSet with(BitSet a, int bit) {

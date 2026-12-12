@@ -600,6 +600,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		for (NoGood conflictingUnit : store.reassertUnits(survivingUnits)) {
 			deferNoGood(grounder.register(conflictingUnit), conflictingUnit);
 		}
+		// Kept learned units have no watches: without this they are inert after the clear (and get relearned).
+		if (store instanceof NoGoodStoreAlphaRoaming) {
+			((NoGoodStoreAlphaRoaming) store).reassertLearnedUnits();
+		}
 		branchingHeuristic.resetActivity();
 		dbgTraceLeft = Integer.getInteger("alpha.debug.traceDecisions", 0); // TEMP
 		if (assignment instanceof TrailAssignment) {

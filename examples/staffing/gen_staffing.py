@@ -10,6 +10,8 @@ The seed draws everything (conflict graph, leads, unavailability, H, the rotatio
 
 Writes <outdir>/base.lp (rules + facts) and <outdir>/shot-K.del.lp / shot-K.add.lp (one fact per line), K = 1..SHOTS.
 Fixed parameters (env overrides): LEADS=30 E=675 K=5 SHOTS=20 T=6 HP=0.43.
+EDGE_RULES=1: every conflict edge is the head-bearing rule e(a,b) :- role(a), role(b). instead of the fact e(a,b).
+(same answer sets), so every shot retracts and adds rules.
 """
 import os
 import random
@@ -23,6 +25,8 @@ SHOTS = int(os.environ.get("SHOTS", "20"))
 T = int(os.environ.get("T", "6"))
 HP = float(os.environ.get("HP", "0.43"))
 R = 120
+EDGE_RULES = os.environ.get("EDGE_RULES") == "1"
+edge = (lambda a, b: f"e({a},{b}) :- role({a}), role({b}).") if EDGE_RULES else (lambda a, b: f"e({a},{b}).")
 
 rnd = random.Random(SEED)
 os.makedirs(OUT, exist_ok=True)
@@ -52,7 +56,7 @@ for x in sorted(rnd.sample(range(1, R + 1), L)):
         facts += [f"un{s}({w})." for s in rnd.sample(range(1, 6), 2)]
 pairs = [(a, b) for a in range(1, R + 1) for b in range(a + 1, R + 1)]
 G = set(rnd.sample(pairs, E))
-facts += [f"e({a},{b})." for a, b in sorted(G)]
+facts += [edge(a, b) for a, b in sorted(G)]
 hr = random.Random(f"H{SEED}")
 N = L * P
 facts += [f"h({a},{b})." for a in range(1, N + 1) for b in range(a + 1, N + 1) if hr.random() < HP]
@@ -65,6 +69,6 @@ for s in range(1, SHOTS + 1):
     G.difference_update(dl)
     G.update(ad)
     with open(os.path.join(OUT, f"shot-{s}.del.lp"), "w") as f:
-        f.write("".join(f"e({a},{b}).\n" for a, b in dl))
+        f.write("".join(edge(a, b) + "\n" for a, b in dl))
     with open(os.path.join(OUT, f"shot-{s}.add.lp"), "w") as f:
-        f.write("".join(f"e({a},{b}).\n" for a, b in ad))
+        f.write("".join(edge(a, b) + "\n" for a, b in ad))

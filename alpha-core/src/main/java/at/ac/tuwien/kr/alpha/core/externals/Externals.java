@@ -66,8 +66,16 @@ public final class Externals {
 	 * class {@link AspStandardLibrary}.
 	 */
 	public static Map<String, PredicateInterpretation> getStandardLibraryExternals() {
-		return Externals.scan(AspStandardLibrary.class.getPackage());
+		// The classpath scan is slow (tens of ms) and every parser (also the ones aggregate encoders build) asks for it.
+		Map<String, PredicateInterpretation> result = standardLibraryExternals;
+		if (result == null) {
+			result = java.util.Collections.unmodifiableMap(Externals.scan(AspStandardLibrary.class.getPackage()));
+			standardLibraryExternals = result;
+		}
+		return result;
 	}
+
+	private static volatile Map<String, PredicateInterpretation> standardLibraryExternals;
 
 	public static Map<String, PredicateInterpretation> scan(Package basePackage) {
 		Reflections reflections = new Reflections(basePackage.getName(), new MethodAnnotationsScanner());

@@ -50,6 +50,9 @@ import static at.ac.tuwien.kr.alpha.core.solver.NoGoodStore.LBD_NO_VALUE;
  * Copyright (c) 2016-2020, the Alpha Team.
  */
 public class GroundConflictNoGoodLearner {
+	/** Test only: switches off one dependency propagation point; deliberately UNSOUND, the fuzzers must notice. */
+	private static final String UNSOUND_DEPS = System.getProperty("alpha.test.unsoundDeps", "");
+
 	private static final Logger LOGGER = LoggerFactory.getLogger(GroundConflictNoGoodLearner.class);
 
 	private final Assignment assignment;
@@ -280,7 +283,8 @@ public class GroundConflictNoGoodLearner {
 		int[] learnedLiterals = minimization.literals;
 		// Minimization may have resolved through an enumeration nogood the 1UIP walk never visited.
 		transientDerived |= minimization.transientDerived;
-		if (trackDeps) {
+		// alpha.test.unsoundDeps=noMinimization: UNSOUND fuzz control (minimization's dependencies are lost).
+		if (trackDeps && !"noMinimization".equals(UNSOUND_DEPS)) {
 			deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, minimization.retractionDeps);
 		}
 
@@ -413,7 +417,8 @@ public class GroundConflictNoGoodLearner {
 						|| assignment instanceof TrailAssignment && ((TrailAssignment) assignment).isTaintedAtLevelZero(atomOf(resolutionLiteral))) {
 					transientDerived = true;
 				}
-				if (trackDeps) {
+				// alpha.test.unsoundDeps=noLevelZero: UNSOUND fuzz control (dropped level-0 literals add no dependencies).
+				if (trackDeps && !"noLevelZero".equals(UNSOUND_DEPS)) {
 					// Dropping a level-0 literal relies on every unit behind its level-0 derivation.
 					deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, ((TrailAssignment) assignment).getDepsAtLevelZero(atomOf(resolutionLiteral)));
 				}

@@ -25,7 +25,11 @@ public final class ClingoReplay {
 				last = i;
 			}
 		}
-		AlphaSession session = new AlphaImpl(new SystemConfig()).newSession();
+		SystemConfig config = new SystemConfig();
+		if (args.length > 1) {
+			config.setBranchingHeuristicName(args[1]);
+		}
+		AlphaSession session = new AlphaImpl(config).newSession();
 		List<String> rules = new ArrayList<>();
 		Set<String> facts = new LinkedHashSet<>();
 		for (int i = 0; i <= last; i++) {

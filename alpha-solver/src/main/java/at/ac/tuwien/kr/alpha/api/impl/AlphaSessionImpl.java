@@ -119,7 +119,10 @@ public final class AlphaSessionImpl implements AlphaSession {
 	/** Test only: switches off one safety condition of rule retraction; deliberately UNSOUND, the fuzzer must notice. */
 	private static final String UNSOUND_RULE_RETRACT = System.getProperty("alpha.test.unsoundRuleRetract", "");
 
-	/** Rule retraction happened this shot: the boundary drops every learned nogood (no selective retention). */
+	/** Rule retraction: condition bits of the compiled rules retracted for the next shot (see NaiveGrounder#ruleDeps). */
+	private final java.util.BitSet pendingRuleBits = new java.util.BitSet();
+
+	/** Rule retraction happened this shot: the boundary drops the learned nogoods depending on a retracted rule. */
 	private boolean ruleRetractionThisShot;
 
 	/** Rule retraction: source rule text -> texts of the compiled rules normalizing it alone yields. */
@@ -268,8 +271,22 @@ public final class AlphaSessionImpl implements AlphaSession {
 		if (rules.isEmpty()) {
 			return;
 		}
+		// Learned nogoods derived through one of these rules' nogoods carry its bit and are dropped (tracking modes).
+		pendingRuleBits.or(grounder.ruleBits(rules));
 		Set<Integer> ids = grounder.retractRules(rules);
-		pendingStructuralRemovals.addAll(sessionGrounder.gcRetractedConstraintNoGoods(ids));
+		List<at.ac.tuwien.kr.alpha.core.common.NoGood> removedNoGoods = sessionGrounder.gcRetractedConstraintNoGoods(ids);
+		// Whatever was learned through a removed nogood carries that nogood's own set. That set holds the bit of the
+		// rule that produced it FIRST, which need not be one of the rules retracted now: an equal nogood of a second
+		// rule was deduplicated into it and kept it alive past the first rule's retraction. Break those bits too.
+		// alpha.test.unsoundRuleRetract=noRemovedDeps: UNSOUND fuzz control.
+		if (!"noRemovedDeps".equals(UNSOUND_RULE_RETRACT)) {
+			for (at.ac.tuwien.kr.alpha.core.common.NoGood removed : removedNoGoods) {
+				if (removed.getRetractionDeps() != null) {
+					pendingRuleBits.or(removed.getRetractionDeps());
+				}
+			}
+		}
+		pendingStructuralRemovals.addAll(removedNoGoods);
 	}
 
 	/**
@@ -329,12 +346,24 @@ public final class AlphaSessionImpl implements AlphaSession {
 				}
 			}
 		}
+		if (atomStore != null && !program.getRules().isEmpty()) {
+			// A rule that cannot be grounded (unsafe) would otherwise only fail at the next solve(), and keep failing
+			// (removeRules too) until reset(). Reject it here, before the session state changes.
+			try {
+				NormalProgram normalized = alpha.normalizeProgram(Programs.builder().addRules(program.getRules()).build());
+				for (CompiledRule r : alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized).getRules()) {
+					r.getGroundingInfo().computeGroundingOrders();
+				}
+			} catch (RuntimeException e) {
+				throw new IllegalArgumentException("rejected, the session is unchanged: " + e.getMessage(), e);
+			}
+		}
 		programBuilder.accumulate(program);
 		// If any of the added facts are currently scheduled for retraction, drop them from the
 		// retraction set — the add wins (and the user just re-asserted them).
 		if (!pendingRetractions.isEmpty()) {
 			for (Atom fact : program.getFacts()) {
-				pendingRetractions.remove(fact);
+				pendingRetractions.removeAll(expandIntervals(fact));
 			}
 		}
 		if (atomStore == null) {
@@ -394,7 +423,59 @@ public final class AlphaSessionImpl implements AlphaSession {
 		recordRetraction(program.getFacts());
 	}
 
-	private void recordRetraction(Iterable<Atom> facts) {
+	/**
+	 * Ground facts denoted by a fact atom: d(1..3) gives d(1), d(2), d(3); a fact without top-level interval
+	 * terms denotes itself. Retraction works on ground facts, the way the grounder holds them.
+	 */
+	static List<Atom> expandIntervals(Atom fact) {
+		List<List<at.ac.tuwien.kr.alpha.api.programs.terms.Term>> tuples = new ArrayList<>();
+		tuples.add(new ArrayList<>());
+		boolean hasInterval = false;
+		for (at.ac.tuwien.kr.alpha.api.programs.terms.Term t : fact.getTerms()) {
+			List<at.ac.tuwien.kr.alpha.api.programs.terms.Term> values = new ArrayList<>();
+			if (t instanceof at.ac.tuwien.kr.alpha.api.programs.terms.IntervalTerm) {
+				hasInterval = true;
+				at.ac.tuwien.kr.alpha.api.programs.terms.IntervalTerm it = (at.ac.tuwien.kr.alpha.api.programs.terms.IntervalTerm) t;
+				int lo = intBound(it.getLowerBound(), fact), hi = intBound(it.getUpperBound(), fact);
+				for (int i = lo; i <= hi; i++) {
+					values.add(at.ac.tuwien.kr.alpha.commons.programs.terms.Terms.newConstant(i));
+				}
+			} else {
+				values.add(t);
+			}
+			List<List<at.ac.tuwien.kr.alpha.api.programs.terms.Term>> next = new ArrayList<>();
+			for (List<at.ac.tuwien.kr.alpha.api.programs.terms.Term> prefix : tuples) {
+				for (at.ac.tuwien.kr.alpha.api.programs.terms.Term v : values) {
+					List<at.ac.tuwien.kr.alpha.api.programs.terms.Term> tuple = new ArrayList<>(prefix);
+					tuple.add(v);
+					next.add(tuple);
+				}
+			}
+			tuples = next;
+		}
+		if (!hasInterval) {
+			return java.util.Collections.singletonList(fact);
+		}
+		List<Atom> result = new ArrayList<>();
+		for (List<at.ac.tuwien.kr.alpha.api.programs.terms.Term> tuple : tuples) {
+			result.add(at.ac.tuwien.kr.alpha.commons.programs.atoms.Atoms.newBasicAtom(fact.getPredicate(), tuple));
+		}
+		return result;
+	}
+
+	private static int intBound(at.ac.tuwien.kr.alpha.api.programs.terms.Term bound, Atom fact) {
+		if (bound instanceof at.ac.tuwien.kr.alpha.api.programs.terms.ConstantTerm
+				&& ((at.ac.tuwien.kr.alpha.api.programs.terms.ConstantTerm<?>) bound).getObject() instanceof Integer) {
+			return (Integer) ((at.ac.tuwien.kr.alpha.api.programs.terms.ConstantTerm<?>) bound).getObject();
+		}
+		throw new UnsupportedOperationException("interval bound is not an integer constant in fact " + fact);
+	}
+
+	private void recordRetraction(Iterable<Atom> requested) {
+		List<Atom> facts = new ArrayList<>();
+		for (Atom fact : requested) {
+			facts.addAll(expandIntervals(fact));
+		}
 		for (Atom fact : facts) {
 			pendingRetractions.add(fact);
 			// Also strip from any not-yet-applied pending fact deltas. Otherwise a fact added then
@@ -512,13 +593,17 @@ public final class AlphaSessionImpl implements AlphaSession {
 				if (ruleRetractionThisShot && "keepLearned".equals(UNSOUND_RULE_RETRACT)) {
 					// alpha.test.unsoundRuleRetract=keepLearned: UNSOUND fuzz control (learned nogoods survive rule retraction).
 					((DefaultSolver) liveSolver).resetForNewShot(sessionGrounder.survivingUnitNoGoods());
-				} else if (retractionThisShot && !ruleRetractionThisShot && !DROP_LEARNED_EVERY_SHOT && retractedAtoms != null && pendingStructuralRemovalsWereEmpty) {
+				} else if (retractionThisShot && !DROP_LEARNED_EVERY_SHOT && retractedAtoms != null
+						&& (pendingStructuralRemovalsWereEmpty || ruleRetractionThisShot)) {
+					// Structural removals only come from rule retraction, whose rule bits are broken here.
+					retractedAtoms.or(pendingRuleBits);
 					((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods(), retractedAtoms);
 				} else {
 					((DefaultSolver) liveSolver).retractInPlace(sessionGrounder.survivingUnitNoGoods());
 				}
 				retractionThisShot = false;
 				ruleRetractionThisShot = false;
+				pendingRuleBits.clear();
 			} else {
 				// Monotone (add-only) shot: full trail clear T ← ∅, purge the previous shot's enumeration and
 				// foundedness-tainted (TRANSIENT-tagged) nogoods, keep the sound LEARNT nogoods for cross-shot
@@ -539,11 +624,28 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// (re)build path does not leak the flag into the next shot.
 		retractionThisShot = false;
 		ruleRetractionThisShot = false;
+		pendingRuleBits.clear();
 		lastFilter = filter;
 
-		Stream<AnswerSet> stream = StreamSupport.stream(solver.spliterator(), false);
+		// All shots share one live solver: a stream of an earlier shot must not drive it any more (it would
+		// steal answer sets from, or see the state of, the newer shot). Using it fails loudly instead.
+		final long generation = ++streamGeneration;
+		java.util.Spliterator<AnswerSet> inner = solver.spliterator();
+		java.util.Spliterator<AnswerSet> guarded = new java.util.Spliterators.AbstractSpliterator<AnswerSet>(Long.MAX_VALUE, inner.characteristics()) {
+			@Override
+			public boolean tryAdvance(java.util.function.Consumer<? super AnswerSet> action) {
+				if (generation != streamGeneration) {
+					throw new IllegalStateException("This answer-set stream belongs to an earlier solve() of the session; "
+							+ "a later solve() or reset() has invalidated it.");
+				}
+				return inner.tryAdvance(action);
+			}
+		};
+		Stream<AnswerSet> stream = StreamSupport.stream(guarded, false);
 		return alpha.getSystemConfig().isSortAnswerSets() ? stream.sorted() : stream;
 	}
+
+	private long streamGeneration;
 
 	/**
 	 * Apply pending fact retractions.
@@ -566,7 +668,19 @@ public final class AlphaSessionImpl implements AlphaSession {
 		ASPCore2Program current = programBuilder.build();
 		ASPCore2ProgramBuilder rebuilt = Programs.builder();
 		for (Atom fact : current.getFacts()) {
-			if (!pendingRetractions.contains(fact)) {
+			List<Atom> ground = expandIntervals(fact);
+			if (ground.size() == 1 && ground.get(0) == fact) {
+				if (!pendingRetractions.contains(fact)) {
+					rebuilt.addFact(fact);
+				}
+			} else if (ground.stream().anyMatch(pendingRetractions::contains)) {
+				// Split an interval fact that is partly retracted into its surviving ground facts.
+				for (Atom g : ground) {
+					if (!pendingRetractions.contains(g)) {
+						rebuilt.addFact(g);
+					}
+				}
+			} else {
 				rebuilt.addFact(fact);
 			}
 		}
@@ -689,6 +803,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 
 	@Override
 	public void reset() {
+		streamGeneration++;
 		this.programBuilder = Programs.builder();
 		this.atomStore = null;
 		this.grounder = null;
@@ -702,6 +817,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 		this.pendingRuleRetractions.clear();
 		this.pendingStructuralRemovals.clear();
 		this.ruleRetractionThisShot = false;
+		pendingRuleBits.clear();
 	}
 
 	/** Closed-world retention: an added or a retracted fact over this predicate breaks the foundedness condition. */
@@ -763,5 +879,6 @@ public final class AlphaSessionImpl implements AlphaSession {
 		this.pendingRuleRetractions.clear();
 		this.pendingStructuralRemovals.clear();
 		this.ruleRetractionThisShot = false;
+		pendingRuleBits.clear();
 	}
 }

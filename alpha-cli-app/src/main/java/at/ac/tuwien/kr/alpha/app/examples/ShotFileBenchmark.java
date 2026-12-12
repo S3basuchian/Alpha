@@ -15,7 +15,8 @@ import at.ac.tuwien.kr.alpha.api.AnswerSet;
 import at.ac.tuwien.kr.alpha.api.impl.AlphaImpl;
 
 /**
- * Generic shot-file driver: base.lp (rules), then shot-K.del.lp / shot-K.add.lp (one fact per line), K = 1, 2, ...
+ * Generic shot-file driver: base.lp (rules), then shot-K.del.lp / shot-K.add.lp (one fact or rule per line), K = 1, 2, ...
+ * Rule lines (with ":-") are retracted with AlphaSessionImpl#removeRules; adding them needs -Dalpha.session.headRules=true.
  * Modes: live (one session, facts added and retracted in place) or batch (new session per shot).
  * One answer set per shot. Usage: ShotFileBenchmark <dir> <live|batch> [capSeconds] [showPredicate]
  */
@@ -73,8 +74,17 @@ public final class ShotFileBenchmark {
 				session.add(b.toString());
 				session.add(String.join("\n", facts));
 			} else {
-				if (!del.isEmpty()) {
-					session.removeFacts(String.join("\n", del));
+				// Lines with ":-" are rules (retracted with removeRules), the others facts.
+				List<String> delRules = new ArrayList<>();
+				List<String> delFacts = new ArrayList<>();
+				for (String d : del) {
+					(d.contains(":-") ? delRules : delFacts).add(d);
+				}
+				if (!delRules.isEmpty()) {
+					((at.ac.tuwien.kr.alpha.api.impl.AlphaSessionImpl) session).removeRules(String.join("\n", delRules));
+				}
+				if (!delFacts.isEmpty()) {
+					session.removeFacts(String.join("\n", delFacts));
 				}
 				if (!add.isEmpty()) {
 					session.add(String.join("\n", add));

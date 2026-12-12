@@ -433,9 +433,15 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 			// if it was added then immediately retracted, so drain first.
 			if (workingMemory.contains(predicate)) {
 				IndexedInstanceStorage positive = workingMemory.get(predicate, true);
-				positive.markRecentlyAddedInstancesDone();
-				if (positive.containsInstance(instance)) {
-					positive.removeInstance(instance);
+				if ("drainRecent".equals(System.getProperty("alpha.test.unsoundFactRetract"))) {
+					positive.markRecentlyAddedInstancesDone();
+					if (positive.containsInstance(instance)) {
+						positive.removeInstance(instance);
+					}
+				} else if (positive.containsInstance(instance)) {
+					// Only this instance leaves the pending recently-added list: the others (e.g. added before an
+					// unconsumed solve) still have to be presented to the rules at the next grounding.
+					positive.removeInstanceKeepingOtherRecent(instance);
 				}
 			}
 			// Detach this fact's OWN unit nogood (only). Any other unit nogood on the same atom — e.g. a
@@ -446,6 +452,11 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 				Integer unitNoGoodId = factAtomToUnitNoGoodId.remove(atomId);
 				if (unitNoGoodId != null) {
 					droppedUnitNoGoodIds.add(unitNoGoodId);
+					// The unit may still be queued (fact added, then retracted before any getNoGoods, e.g. after an
+					// unconsumed solve): it must never reach the solver.
+					if (!"keepPendingUnit".equals(System.getProperty("alpha.test.unsoundFactRetract"))) {
+						pendingFactUnitNoGoods.removeIf(u -> atomOf(u.getLiteral(0)) == atomId);
+					}
 				}
 			}
 		}
@@ -986,13 +997,45 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 				// EXPERIMENT (constraint retraction): remember which registered nogood ids this rule produced,
 				// including ids it shares with other sources through registry deduplication.
 				Set<Integer> ids = ruleIdToNoGoodIds.computeIfAbsent(nonGroundRule.getRuleId(), k -> new LinkedHashSet<>());
+				java.util.BitSet ruleDeps = ruleDeps(nonGroundRule);
 				for (NoGood ng : generatedNoGoods) {
+					if (ruleDeps != null) {
+						ng.setRetractionDeps(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(ng.getRetractionDeps(), ruleDeps));
+					}
 					ids.add(registry.registerOne(ng, newNoGoods));
 				}
 			} else {
 				registry.register(generatedNoGoods, newNoGoods);
 			}
 		}
+	}
+
+	/** Rule id -> its singleton condition set {ruleBit} (tracking retention modes only). */
+	private final Map<Integer, java.util.BitSet> ruleDepsById = new HashMap<>();
+
+	/**
+	 * The condition set every nogood of this rule's ground instances carries, so learned nogoods derived through them
+	 * are dropped when the rule is retracted (and only those). Null when retention does not track dependencies (then a
+	 * rule retraction drops every learned nogood). alpha.test.unsoundRuleRetract=noRuleBits: UNSOUND fuzz control.
+	 */
+	private java.util.BitSet ruleDeps(CompiledRule rule) {
+		if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK || "noRuleBits".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+			return null;
+		}
+		return ruleDepsById.computeIfAbsent(rule.getRuleId(), id -> {
+			java.util.BitSet b = new java.util.BitSet();
+			b.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.ruleBit(id));
+			return b;
+		});
+	}
+
+	/** The condition bit of each given rule (see {@link #ruleDeps}). */
+	public java.util.BitSet ruleBits(java.util.Collection<CompiledRule> rules) {
+		java.util.BitSet bits = new java.util.BitSet();
+		for (CompiledRule rule : rules) {
+			bits.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.ruleBit(rule.getRuleId()));
+		}
+		return bits;
 	}
 
 	/** Rule retraction (session mode): rule id -> ids of the nogoods its ground instances produced, shared ids included. */

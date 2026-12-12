@@ -1563,6 +1563,48 @@ public class AlphaSessionImplTest {
 		assertEquals(AnswerSetsParser.parse("{ p(1, 2), q }"), collect(session));
 	}
 
+	/**
+	 * Rule provenance: two constraints share one ground nogood, which keeps the first one's rule bit. After the first is
+	 * retracted, nogoods learned through the shared one carry only that (dead) bit; retracting the second must still drop
+	 * them (the nogood's own bits are broken when it leaves the store). Lost every model with x5 before the fix.
+	 */
+	@Test
+	public void retractingBothOwnersOfASharedNoGoodDropsWhatWasLearnedThroughIt() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		for (String rule : new String[] {"{x0}.", "{x3}.", "{x4}.", "{x5}.", "{x6}.", "x7 :- x1, x6.", ":- not x4, x5, not x7.",
+				":- not x4, x3.", ":- x0, not x3.", ":- x4, x5.", ":- x5, x4."}) {
+			session.add(rule);
+		}
+		collect(session);
+		session.removeRules(":- x4, x5.");
+		collect(session);
+		session.removeRules(":- x0, not x3.");
+		collect(session);
+		session.removeRules(":- x5, x4.");
+		assertEquals(20, collect(session).size());
+	}
+
+	/**
+	 * Rule provenance: removing a constraint equal to a learned binary nogood must not erase the learned one's dependency
+	 * set (binary nogoods keep it per watch-list entry); otherwise a nogood later learned through it survives the
+	 * retraction of the rule it depends on. Gave 30 answer sets instead of 34 before the fix.
+	 */
+	@Test
+	public void removingAConstraintEqualToALearnedBinaryKeepsItsDependencies() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("{x0}. {x1}. {x3}. {x4}. {x5}. {x7}. {x8}."
+				+ " x3 :- x6. x2 :- x8, not x2. x2 :- x7. x6 :- not x5. x5 :- x1. x6 :- x2."
+				+ " :- x2, x0. :- x4, x7. :- not x0, x6, x8. :- x4, x8, not x0. :- x6, not x7, not x4.");
+		collect(session);
+		session.add(":- x8, not x2.");
+		collect(session);
+		session.removeRules(":- x8, not x2.");
+		collect(session);
+		collect(session);
+		session.removeRules("x2 :- x8, not x2.");
+		assertEquals(34, collect(session).size());
+	}
+
 	/** Aggregate rewriting cannot be traced back to source rules: retraction is refused and nothing changes. */
 	@Test
 	public void retractingRulesIsRefusedWithAggregates() {
@@ -1572,6 +1614,89 @@ public class AlphaSessionImplTest {
 		assertThrows(UnsupportedOperationException.class, () -> session.removeRules("q :- c(1)."));
 		assertEquals(3, collect(session).size());
 		assertEquals(1, collect(session).stream().filter(as -> as.toString().contains("q")).count());
+	}
+
+	/** A fact added and retracted before its unit nogood ever reached the solver (unconsumed solve) stays retracted. */
+	@Test
+	public void factRetractedAfterAnUnconsumedSolveIsGone() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("a :- not b. b :- not a. :- e, a.");
+		assertEquals(2, collect(session).size());
+		session.add("e.");
+		session.solve(); // never consumed
+		session.removeFacts("e.");
+		Set<AnswerSet> result = collect(session);
+		assertEquals(2, result.size());
+		assertTrue(result.stream().noneMatch(as -> as.toString().contains("e")));
+	}
+
+	/**
+	 * Retracting a fact must not drop the other not yet grounded instances of its predicate: after an unconsumed
+	 * solve, n(3) and the new constraint were applied but not yet grounded against.
+	 */
+	@Test
+	public void factRetractionAfterAnUnconsumedSolveKeepsPendingInstances() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("n(1). n(2). z(X) :- n(X).");
+		session.solve().findFirst();
+		session.add("n(3).");
+		session.solve(); // never consumed
+		session.removeFacts("n(2).");
+		assertEquals("[{ n(1), n(3), z(1), z(3) }]", collect(session).toString());
+
+		AlphaSessionImpl constrained = (AlphaSessionImpl) new AlphaImpl().newSession();
+		constrained.add("n(1). n(2). {ok}.");
+		constrained.solve().findFirst();
+		constrained.add(":- n(X), not ok.");
+		constrained.solve(); // never consumed
+		constrained.removeFacts("n(2).");
+		assertEquals(1, collect(constrained).size());
+	}
+
+	/** Interval facts are retracted as the ground facts they denote, by the live solver and in getProgram() alike. */
+	@Test
+	public void intervalFactsAreRetractedAsGroundFacts() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("a :- not b. b :- not a. d(1..3).");
+		collect(session);
+		session.removeFacts("d(2).");
+		Set<AnswerSet> live = collect(session);
+		assertTrue(live.stream().allMatch(as -> as.toString().contains("d(1)") && !as.toString().contains("d(2)") && as.toString().contains("d(3)")));
+		assertEquals(live, session.solve(p -> true).collect(Collectors.toSet()));
+		session.removeFacts("d(1..3).");
+		Set<AnswerSet> none = collect(session);
+		assertTrue(none.stream().noneMatch(as -> as.toString().contains("d(")));
+		assertTrue(!session.getProgram().toString().contains("d("));
+	}
+
+	/** All shots share one live solver: a stream of an earlier solve() fails instead of stealing answer sets. */
+	@Test
+	public void streamOfAnEarlierSolveIsInvalidated() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("{a}. {b}. {c}.");
+		java.util.Iterator<AnswerSet> old = session.solve().iterator();
+		old.next();
+		java.util.Iterator<AnswerSet> current = session.solve().iterator();
+		assertThrows(IllegalStateException.class, old::hasNext);
+		int n = 0;
+		while (current.hasNext()) {
+			current.next();
+			n++;
+		}
+		assertEquals(8, n);
+	}
+
+	/** A rule that cannot be grounded is rejected by add() and leaves the session usable. */
+	@Test
+	public void unsafeRuleIsRejectedAtAdd() {
+		AlphaSessionImpl session = (AlphaSessionImpl) new AlphaImpl().newSession();
+		session.add("a :- not b. b :- not a. d(1).");
+		assertEquals(2, collect(session).size());
+		assertThrows(IllegalArgumentException.class, () -> session.add(":- not p(X)."));
+		assertThrows(IllegalArgumentException.class, () -> session.add(":- d(X), Y > 1."));
+		session.add(":- a.");
+		assertEquals(1, collect(session).size());
+		assertTrue(!session.getProgram().toString().contains("p(X)"));
 	}
 
 	// --- helper ---------------------------------------------------------

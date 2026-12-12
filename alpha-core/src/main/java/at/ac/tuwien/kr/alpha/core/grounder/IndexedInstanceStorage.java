@@ -135,6 +135,18 @@ public class IndexedInstanceStorage {
 		}
 	}
 
+	/**
+	 * Session-mode fact retraction: remove the instance, and only this instance, from the not yet processed
+	 * recently-added list too. The other pending instances must still be presented to the rules.
+	 */
+	public void removeInstanceKeepingOtherRecent(Instance instance) {
+		ArrayList<Instance> pending = new ArrayList<>(recentlyAddedInstances);
+		pending.remove(instance);
+		recentlyAddedInstances.clear();
+		removeInstance(instance);
+		recentlyAddedInstances.addAll(pending);
+	}
+
 	public void removeInstance(Instance instance) {
 		if (recentlyAddedInstances.size() != 0) {
 			// Hint: exception may be replaced by removing the instance also from the list of recentlyAddedInstances.

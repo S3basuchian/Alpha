@@ -45,6 +45,8 @@ public final class RuleAddClingoFuzz {
 	static final boolean BASE_BUGS = Boolean.getBoolean("fuzz.baseBugs");
 	/** Also retract rules and constraints (AlphaSessionImpl#removeRules) and re-add retracted ones. */
 	static final boolean RULE_RETRACT = Boolean.getBoolean("fuzz.ruleRetract");
+	/** No fact retractions (so a dropped learned nogood can only be due to a rule retraction). */
+	static final boolean NO_FACT_RETRACT = Boolean.getBoolean("fuzz.noFactRetract");
 	boolean noAggNow;
 
 	static String canon(AnswerSet as) {
@@ -294,7 +296,7 @@ public final class RuleAddClingoFuzz {
 							session.add(r);
 							trace.add("ADD " + r);
 							ruleAdds++;
-						} else if (c < 8 || facts.isEmpty()) {
+						} else if (c < 8 || facts.isEmpty() || NO_FACT_RETRACT) {
 							String f = g.fact();
 							if (facts.add(f)) {
 								session.add(f);

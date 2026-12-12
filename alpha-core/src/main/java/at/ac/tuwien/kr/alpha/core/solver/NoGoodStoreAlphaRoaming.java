@@ -373,6 +373,34 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		return conflicting;
 	}
 
+	/**
+	 * Re-force the learned unit nogoods kept across a shot boundary. They have no watches, so after the trail clear
+	 * they would stay inert (and be learned again and again) unless re-asserted. A kept unit is as valid as a kept
+	 * binary or multi-ary learned nogood (same drop logic, same dependency set). One that conflicts with the units
+	 * re-asserted before it is dropped, which is always sound for a learned nogood.
+	 * Off with -Dalpha.session.reassertLearnedUnits=false (A/B measurement only).
+	 *
+	 * @return the number of learned units dropped because they conflicted
+	 */
+	public int reassertLearnedUnits() {
+		if (!REASSERT_LEARNED_UNITS) {
+			return 0;
+		}
+		int conflicts = 0;
+		java.util.Iterator<NoGood> it = learnedUnaryNoGoods.iterator();
+		while (it.hasNext()) {
+			NoGood unit = it.next();
+			if (addUnary(unit) != null) {
+				counter.remove(unit);
+				it.remove();
+				conflicts++;
+			}
+		}
+		return conflicts;
+	}
+
+	static final boolean REASSERT_LEARNED_UNITS = !"false".equals(System.getProperty("alpha.session.reassertLearnedUnits"));
+
 	@Override
 	public void purgeTransientNoGoods() {
 		// Detach the shot's enumeration nogoods from the store's watch lists (multi-ary + binary), and drop
@@ -1048,6 +1076,23 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		private final Set<Integer> enumerationOtherLiterals = new HashSet<>();
 		// EXPERIMENT (selective retention): other-side literal -> dependency set of a learned binary nogood.
 		private final java.util.Map<Integer, java.util.BitSet> learnedOtherDeps = new java.util.HashMap<>();
+		// Rule retraction: other-side literal -> union of the dependency sets (rule bits) of the STATIC and INTERNAL
+		// binary nogoods on this list. Kept apart from learnedOtherDeps, whose entry goes when a learned binary with the
+		// same other literal is dropped, and never shrunk (the bits of a removed nogood's rule are never broken again).
+		private final java.util.Map<Integer, java.util.BitSet> structuralOtherDeps = new java.util.HashMap<>();
+
+		private void recordDeps(NoGood noGood, int otherLiteral) {
+			if (noGood.getRetractionDeps() == null) {
+				return;
+			}
+			if (noGood.getType() == Type.STATIC || noGood.getType() == Type.INTERNAL) {
+				if (!"noStaticBinaryDeps".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+					structuralOtherDeps.merge(otherLiteral, noGood.getRetractionDeps(), RetractionDeps::union);
+				}
+			} else {
+				learnedOtherDeps.merge(otherLiteral, noGood.getRetractionDeps(), RetractionDeps::union);
+			}
+		}
 
 		private BinaryWatchList(int forLiteral) {
 			this.forLiteral = forLiteral;
@@ -1073,6 +1118,7 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 				throw oops("NoGood has wrong head.");
 			}
 			noGoodsWithHead[noGoodsWithHeadSize++] = otherLiteral;
+			recordDeps(noGood, otherLiteral);
 			// Assign (weakly) otherLiteral if the newly added NoGood is unit.
 			ThriceTruth literalTruth = assignment.getTruth(atomOf(forLiteral));
 			if (literalTruth != null && literalTruth.toBoolean() == isPositive(forLiteral)) {
@@ -1109,8 +1155,17 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 					System.arraycopy(noGoodsWithoutHead, i + 1, noGoodsWithoutHead, i, noGoodsWithoutHeadSize - i - 1);
 					noGoodsWithoutHeadSize--;
 					noGoodsWithoutHead[noGoodsWithoutHeadSize] = 0;
+					// Can also clear the flag of an equal TRANSIENT binary that stays. Harmless only because removal of
+					// retracted rules' nogoods (DefaultSolver#removeStructuralNoGoods) runs in the same shot boundary right
+					// before purgeTransientNoGoods, which detaches every TRANSIENT nogood: keep that order.
 					enumerationOtherLiterals.remove(otherLiteral);
-					learnedOtherDeps.remove(otherLiteral);
+					// learnedOtherDeps is NOT shrunk: another binary nogood with the same other literal (a learned one
+					// still in the store) shares the entry, and losing its bits would let nogoods learned through it
+					// survive a retraction they depend on. Stale bits only over-approximate.
+					// alpha.test.unsoundRuleRetract=shrinkLearnedDeps: UNSOUND fuzz control (the old behaviour).
+					if ("shrinkLearnedDeps".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+						learnedOtherDeps.remove(otherLiteral);
+					}
 					return true;
 				}
 			}
@@ -1126,9 +1181,7 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 			if (noGood.getType() == Type.TRANSIENT) {
 				enumerationOtherLiterals.add(otherLiteral);
 			}
-			if (noGood.getRetractionDeps() != null) {
-				learnedOtherDeps.merge(otherLiteral, noGood.getRetractionDeps(), RetractionDeps::union);
-			}
+			recordDeps(noGood, otherLiteral);
 			// Assign otherLiteral if the newly added NoGood is unit.
 			ThriceTruth literalTruth = assignment.getTruth(atomOf(forLiteral));
 			if (literalTruth != null && literalTruth.toBoolean() == isPositive(forLiteral)) {
@@ -1186,6 +1239,10 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 					|| enumerationOtherLiterals.contains(negateLiteral(impliedLiteral)));
 			java.util.BitSet deps = learnedOtherDeps.isEmpty() ? null
 					: RetractionDeps.union(learnedOtherDeps.get(impliedLiteral), learnedOtherDeps.get(negateLiteral(impliedLiteral)));
+			if (!structuralOtherDeps.isEmpty()) {
+				deps = RetractionDeps.union(deps, RetractionDeps.union(structuralOtherDeps.get(impliedLiteral),
+						structuralOtherDeps.get(negateLiteral(impliedLiteral))));
+			}
 			return new BinaryAntecedent(impliedLiteral, forLiteral, fromTransient, deps);
 		}
 
