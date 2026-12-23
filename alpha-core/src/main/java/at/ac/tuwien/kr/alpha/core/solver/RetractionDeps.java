@@ -20,11 +20,11 @@ import java.util.BitSet;
  * <li>{@code selective}: at a retraction only the learned nogoods depending on a retracted fact are dropped;</li>
  * <li>{@code completion}: selective, and completion nogoods (and what was learned through them) are kept until a fact
  * of their head predicate is added;</li>
- * <li>{@code closedworld}: completion, and foundedness nogoods are kept until a fact is added over a predicate in a
- * head or positive body of a head-bearing rule, or retracted over a predicate in a negative body of one.</li>
+ * <li>{@code closedworld}: completion, and foundedness nogoods are kept until a fact or rule over a predicate the
+ * justified atom's support can depend on is added, or such a fact is retracted (see AlphaSessionImpl#foundednessCone).</li>
  * </ul>
  *
- * <p>Test only ({@code -Dalpha.test.unsound=keepall|ignoreAdds|foundednessNoCondition}): each switches off one
+ * <p>Test only ({@code -Dalpha.test.unsound=<control>}, see {@link #UNSOUND_CONTROLS}): each control switches off one
  * safety condition and is deliberately UNSOUND; the differential fuzzers must detect it.
  */
 public final class RetractionDeps {
@@ -42,13 +42,37 @@ public final class RetractionDeps {
 	public static final boolean SELECTIVE = "selective".equals(MODE) || CLOSED_WORLD;
 	public static final boolean TRACK = SELECTIVE;
 
+	/** Every value of {@code -Dalpha.test.unsound}; what each one switches off is documented where it is checked. */
+	private static final java.util.List<String> UNSOUND_CONTROLS = java.util.Arrays.asList(
+			// retention
+			"keepall", "ignoreAdds", "foundednessNoCondition", "positiveCone", "shallowCone",
+			// dependency sets of learned nogoods
+			"noMinimization", "noLevelZero", "noStaticBinaryDeps", "shrinkLearnedDeps",
+			// level-0 trail reuse
+			"ignoreBroken", "ignoreTaint", "noRestart",
+			// fact retraction
+			"drainRecent", "keepPendingUnit",
+			// rule addition
+			"frozenJustification", "headRulesNoBreak",
+			// rule retraction
+			"noRuleBits", "noRemovedDeps", "noOwnership", "noJustRemove", "keepLearned", "keepNoGoods");
 	private static final String UNSOUND = System.getProperty("alpha.test.unsound", "");
+	static {
+		// A mistyped control would look like one the fuzzers fail to detect.
+		if (!UNSOUND.isEmpty() && !UNSOUND_CONTROLS.contains(UNSOUND)) {
+			throw new IllegalArgumentException("alpha.test.unsound must be one of " + UNSOUND_CONTROLS + ", got " + UNSOUND);
+		}
+	}
+
+	/** Whether the given UNSOUND test control is switched on. */
+	public static boolean unsound(String control) {
+		return control.equals(UNSOUND);
+	}
+
 	/** UNSOUND test control: nothing is dropped at a retraction (needs a tracking mode). */
-	public static final boolean UNSOUND_KEEP_ALL = "keepall".equals(UNSOUND);
+	public static final boolean UNSOUND_KEEP_ALL = unsound("keepall");
 	/** UNSOUND test control: added facts never break a condition. */
-	public static final boolean UNSOUND_IGNORE_ADDS = "ignoreAdds".equals(UNSOUND);
-	/** UNSOUND test control: foundedness nogoods are kept without any condition. */
-	public static final boolean UNSOUND_FOUNDEDNESS_NO_CONDITION = "foundednessNoCondition".equals(UNSOUND);
+	public static final boolean UNSOUND_IGNORE_ADDS = unsound("ignoreAdds");
 
 	private static final java.util.Map<Object, Integer> PREDICATE_INDEX = new java.util.HashMap<>();
 

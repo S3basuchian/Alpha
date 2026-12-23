@@ -423,21 +423,20 @@ public class AlphaSessionImplTest {
 		assertEquals(AnswerSetsParser.parse("{ p(1) }"), collect(session));
 	}
 
-	// --- between-shot rule-add restriction -------------------------------
+	// --- between-shot rule addition --------------------------------------
 
 	/**
-	 * Adding a head-bearing rule after the first solve must throw. The restriction exists because
-	 * rule extension between shots can silently invalidate learned nogoods derived against the
-	 * previous head support (until provenance tracking lands).
+	 * A head-bearing rule added after the first solve derives its heads in the next shot.
 	 */
 	@Test
-	public void addingHeadBearingRuleInLaterShotThrows() {
+	public void headBearingRuleAddedInLaterShotDerivesItsHeads() {
 		Alpha alpha = new AlphaImpl();
 		AlphaSession session = alpha.newSession();
 		session.add("p(1). p(2). p(3).");
 		assertEquals(AnswerSetsParser.parse("{ p(1), p(2), p(3) }"), collect(session));
 
-		assertThrows(IllegalStateException.class, () -> session.add("q(X) :- p(X)."));
+		session.add("q(X) :- p(X).");
+		assertEquals(AnswerSetsParser.parse("{ p(1), p(2), p(3), q(1), q(2), q(3) }"), collect(session));
 	}
 
 	/**
@@ -456,29 +455,31 @@ public class AlphaSessionImplTest {
 	}
 
 	/**
-	 * Choice rules ({a} style) extend support and are head-bearing, so they are also blocked.
+	 * Choice rules ({a} style) can be added between shots too.
 	 */
 	@Test
-	public void addingChoiceRuleInLaterShotThrows() {
+	public void choiceRuleAddedInLaterShotAddsAnswerSets() {
 		Alpha alpha = new AlphaImpl();
 		AlphaSession session = alpha.newSession();
 		session.add("p(1).");
 		collect(session);
 
-		assertThrows(IllegalStateException.class, () -> session.add("{ q } :- p(1)."));
+		session.add("{ q } :- p(1).");
+		assertEquals(AnswerSetsParser.parse("{ p(1) } { p(1), q }"), collect(session));
 	}
 
 	/**
-	 * The restriction lifts after {@link AlphaSession#reset()}: a brand-new program can be loaded.
+	 * After {@link AlphaSession#reset()} a brand-new program can be loaded; rules added before are gone.
 	 */
 	@Test
-	public void resetAllowsNewRulesAgain() {
+	public void resetForgetsAddedRules() {
 		Alpha alpha = new AlphaImpl();
 		AlphaSession session = alpha.newSession();
 		session.add("p(1). q(X) :- p(X).");
 		collect(session);
 
-		assertThrows(IllegalStateException.class, () -> session.add("r(X) :- q(X)."));
+		session.add("s(X) :- q(X).");
+		assertEquals(AnswerSetsParser.parse("{ p(1), q(1), s(1) }"), collect(session));
 
 		session.reset();
 		session.add("p(1). q(X) :- p(X). r(X) :- q(X).");

@@ -45,8 +45,8 @@ import at.ac.tuwien.kr.alpha.core.solver.SolverFactory;
  *   <li>{@link #solve} returns answer sets of the currently-accumulated program.</li>
  *   <li><b>Live-solver path</b> (default after the first solve): the existing {@link DefaultSolver} is
  *       reused across shots. New rules and facts are pushed into the persistent grounder; the solver's
- *       trail is fully cleared (T &larr; &empty;), the previous shot's enumeration and foundedness-tainted
- *       nogoods are purged, VSIDS activity is reset, and the surviving units are re-forced. The sound
+ *       trail is cut back to its longest level-0 prefix that is still derivable, the previous shot's
+ *       transient nogoods are purged, VSIDS activity is kept, and the surviving units are re-forced. The sound
  *       LEARNT nogoods and all structural nogoods (with their watches) are kept — no re-ingest.</li>
  *   <li><b>Solver-only rebuild</b>: invoked by {@link #applyPendingRetractions} after a fact retraction,
  *       which nulls out {@code liveSolver}. The grounder and atom store survive; a fresh solver receives
@@ -115,9 +115,6 @@ public final class AlphaSessionImpl implements AlphaSession {
 
 	/** Rule retraction: source rules (by text) retracted since the last solve whose compiled rules are in the grounder. */
 	private final Set<String> pendingRuleRetractions = new java.util.LinkedHashSet<>();
-
-	/** Test only: switches off one safety condition of rule retraction; deliberately UNSOUND, the fuzzer must notice. */
-	private static final String UNSOUND_RULE_RETRACT = System.getProperty("alpha.test.unsoundRuleRetract", "");
 
 	/** Rule retraction: condition bits of the compiled rules retracted for the next shot (see NaiveGrounder#ruleDeps). */
 	private final java.util.BitSet pendingRuleBits = new java.util.BitSet();
@@ -284,8 +281,8 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// Whatever was learned through a removed nogood carries that nogood's own set. That set holds the bit of the
 		// rule that produced it FIRST, which need not be one of the rules retracted now: an equal nogood of a second
 		// rule was deduplicated into it and kept it alive past the first rule's retraction. Break those bits too.
-		// alpha.test.unsoundRuleRetract=noRemovedDeps: UNSOUND fuzz control.
-		if (!"noRemovedDeps".equals(UNSOUND_RULE_RETRACT)) {
+		// alpha.test.unsound=noRemovedDeps: UNSOUND fuzz control.
+		if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("noRemovedDeps")) {
 			for (at.ac.tuwien.kr.alpha.core.common.NoGood removed : removedNoGoods) {
 				if (removed.getRetractionDeps() != null) {
 					pendingRuleBits.or(removed.getRetractionDeps());
@@ -334,24 +331,6 @@ public final class AlphaSessionImpl implements AlphaSession {
 		if (program == null) {
 			throw new NullPointerException("program must not be null");
 		}
-		// Between-shot adds are restricted to facts and constraints. Adding a head-bearing rule whose
-		// head predicate already has rules from a previous shot would weaken the existing head's support
-		// and silently invalidate learned nogoods derived against it. Constraints (rules with no head)
-		// only add restrictions and don't weaken anything — they are sound to add between shots.
-		// Until learned-nogood provenance tracking lands, reject head-bearing rule extension; users
-		// wanting to rewrite rules can call reset() first.
-		if (atomStore != null && !HEAD_RULES) {
-			for (at.ac.tuwien.kr.alpha.api.programs.rules.Rule<?> r : program.getRules()) {
-				if (!r.isConstraint()) {
-					throw new IllegalStateException(
-							"AlphaSession.add only accepts facts and constraints after the first solve. "
-							+ "Head-bearing rule extension between shots can silently invalidate learned "
-							+ "nogoods derived against the previous head support. Call reset() to discard "
-							+ "accumulated state and start fresh, then add the new rule in the initial "
-							+ "program.");
-				}
-			}
-		}
 		if (atomStore != null && !program.getRules().isEmpty()) {
 			// A rule that cannot be grounded (unsafe) would otherwise only fail at the next solve(), and keep failing
 			// (removeRules too) until reset(). Reject it here, before the session state changes.
@@ -382,8 +361,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 		if (program.getRules().isEmpty() && !needsNormalization) {
 			pendingFacts.addAll(program.getFacts());
 		} else {
-			// Constraints-only fragment (head-bearing rules were blocked above). Route through the
-			// rule-fragment path so the grounder's pendingFixedRules picks them up on next solve.
+			// Rules and constraints: the rule-fragment path, so the grounder's pendingFixedRules picks them up on next solve.
 			pendingRuleFragments.add(program);
 		}
 	}
@@ -548,12 +526,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 			}
 			liveSolver = solver;
 			if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.CLOSED_WORLD_FOUNDEDNESS) {
-				// alpha.test.unsound=foundednessNoCondition: UNSOUND fuzz control (foundedness nogoods never dropped).
-				((DefaultSolver) liveSolver).setFoundednessCondition(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.UNSOUND_FOUNDEDNESS_NO_CONDITION
-						? new java.util.BitSet() : supportPredicates);
-				if (FOUNDEDNESS_CONE) {
-					((DefaultSolver) liveSolver).setFoundednessCone(this::foundednessCone);
-				}
+				((DefaultSolver) liveSolver).setFoundednessCone(this::foundednessCone);
 			}
 		} else {
 			// Incremental path — every warm shot. Push new rules/facts, then either warm-start (monotone
@@ -566,11 +539,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 			grounder.selectiveWakeUpForNewFacts(changedFactPredicates);
 			changedFactPredicates.addAll(fragmentFactPredicates);
 			fragmentFactPredicates.clear();
-			// EXPERIMENT (head-bearing rule addition): a new defining rule for p gives p new support exactly like a
+			// Head-bearing rule addition: a new defining rule for p gives p new support exactly like a
 			// new fact over p does, so it breaks the same conditions (completion nogoods of p, every foundedness
 			// nogood whose condition mentions p, and what was learned through them).
-			// alpha.test.unsoundHeadRulesNoBreak: UNSOUND fuzz control (rule addition breaks no condition).
-			if (!Boolean.getBoolean("alpha.test.unsoundHeadRulesNoBreak")) {
+			// alpha.test.unsound=headRulesNoBreak: UNSOUND fuzz control (rule addition breaks no condition).
+			if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("headRulesNoBreak")) {
 				changedFactPredicates.addAll(fragmentHeadPredicates);
 			}
 			fragmentHeadPredicates.clear();
@@ -583,8 +556,8 @@ public final class AlphaSessionImpl implements AlphaSession {
 				// so a constraint that grounds to a structurally-identical nogood is always emitted in its own right.
 				// (Also taken on every shot under the N_s-only ablation switch, see DROP_LEARNED_EVERY_SHOT.)
 				final boolean pendingStructuralRemovalsWereEmpty = pendingStructuralRemovals.isEmpty();
-				// alpha.test.unsoundRuleRetract=keepNoGoods: UNSOUND fuzz control (retracted rules' nogoods stay in the solver).
-				if (!pendingStructuralRemovals.isEmpty() && "keepNoGoods".equals(UNSOUND_RULE_RETRACT)) {
+				// alpha.test.unsound=keepNoGoods: UNSOUND fuzz control (retracted rules' nogoods stay in the solver).
+				if (!pendingStructuralRemovals.isEmpty() && at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("keepNoGoods")) {
 					pendingStructuralRemovals.clear();
 				}
 				if (!pendingStructuralRemovals.isEmpty()) {
@@ -599,8 +572,8 @@ public final class AlphaSessionImpl implements AlphaSession {
 					}
 				}
 				retractedFactPredicates.clear();
-				if (ruleRetractionThisShot && "keepLearned".equals(UNSOUND_RULE_RETRACT)) {
-					// alpha.test.unsoundRuleRetract=keepLearned: UNSOUND fuzz control (learned nogoods survive rule retraction).
+				if (ruleRetractionThisShot && at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("keepLearned")) {
+					// alpha.test.unsound=keepLearned: UNSOUND fuzz control (learned nogoods survive rule retraction).
 					((DefaultSolver) liveSolver).resetForNewShot(sessionGrounder.survivingUnitNoGoods());
 				} else if (retractionThisShot && !DROP_LEARNED_EVERY_SHOT && retractedAtoms != null && !untrackedRuleRetracted
 						&& (pendingStructuralRemovalsWereEmpty || ruleRetractionThisShot)) {
@@ -615,9 +588,9 @@ public final class AlphaSessionImpl implements AlphaSession {
 				pendingRuleBits.clear();
 				untrackedRuleRetracted = false;
 			} else {
-				// Monotone (add-only) shot: full trail clear T ← ∅, purge the previous shot's enumeration and
+				// Monotone (add-only) shot: keep the still derivable level-0 trail prefix, purge the previous shot's enumeration and
 				// foundedness-tainted (TRANSIENT-tagged) nogoods, keep the sound LEARNT nogoods for cross-shot
-				// reuse, re-force the surviving units, and reset VSIDS. This is the dual of the retraction case:
+				// reuse, and re-force the surviving units (VSIDS scores are kept). This is the dual of the retraction case:
 				// a fact added this shot can found a previously-unfounded atom, so nothing foundedness-derived may
 				// survive — the unconditional enumeration purge guarantees that. Structural nogoods are kept (no
 				// re-ground), so this stays far cheaper than a full rebuild.
@@ -750,31 +723,26 @@ public final class AlphaSessionImpl implements AlphaSession {
 	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> fragmentFactPredicates = new HashSet<>();
 
 	/**
-	 * EXPERIMENT ({@code -Dalpha.session.headRules=true}): accept head-bearing rules between shots. Monotone rule
-	 * addition: rule-local structural nogoods and everything learned from them are kept; conditions over the new
-	 * rule's head predicate are broken as by an added fact.
+	 * Head predicates of rules added this shot. Rule addition is monotone: rule-local structural nogoods and everything
+	 * learned from them are kept; conditions over the new rule's head predicate are broken as by an added fact.
 	 */
-	static final boolean HEAD_RULES = Boolean.getBoolean("alpha.session.headRules");
-
-	/** EXPERIMENT (head-bearing rule addition): head predicates of rules added this shot. */
 	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> fragmentHeadPredicates = new HashSet<>();
 
 	/** Predicates of facts retracted since the last shot (closed-world foundedness conditions they break). */
 	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> retractedFactPredicates = new HashSet<>();
 
 	/**
-	 * Closed-world retention with a foundedness cone (default; -Dalpha.session.foundednessCone=false for the global condition): a foundedness nogood for
-	 * an atom over p is a statement about the ground rules with heads in the dependency cone of p (p and, transitively,
-	 * every predicate in a positive or negative body of a rule with its head in the cone) and about the facts over cone
-	 * predicates. Nothing outside the cone can give or take support from p's atoms, so the nogood stays valid until a
-	 * fact over a cone predicate is added or retracted, or a rule with its head in the cone is added (that rule's head
-	 * bit is broken like an added fact's; any predicate a new rule pulls into a cone is reached only through a head in
-	 * the cone). Rule retraction only removes support. The cone replaces the global {@link #supportPredicates}.
-	 * The edge set only grows (a retracted rule's edges stay): an over-approximation, so still sound.
+	 * Closed-world retention with a foundedness cone: a foundedness nogood for an atom over p is a statement about the
+	 * ground rules with heads in the dependency cone of p (p and, transitively, every predicate in a positive or
+	 * negative body of a rule with its head in the cone) and about the facts over cone predicates. Nothing outside the
+	 * cone can give or take support from p's atoms, so the nogood stays valid until a fact over a cone predicate is
+	 * added or retracted, or a rule with its head in the cone is added (that rule's head bit is broken like an added
+	 * fact's; any predicate a new rule pulls into a cone is reached only through a head in the cone). Rule retraction
+	 * only removes support.
+	 *
+	 * <p>This map: head predicate -> predicates in positive and negative bodies of its head-bearing rules. It never
+	 * shrinks (a retracted rule's edges stay): an over-approximation, so still sound.
 	 */
-	static final boolean FOUNDEDNESS_CONE = !"false".equals(System.getProperty("alpha.session.foundednessCone"));
-
-	/** Head predicate -> predicates in positive and negative bodies of its head-bearing rules. Never shrinks. */
 	private final java.util.Map<at.ac.tuwien.kr.alpha.api.programs.Predicate, Set<at.ac.tuwien.kr.alpha.api.programs.Predicate>> dependencyEdges = new java.util.HashMap<>();
 	private final java.util.Map<at.ac.tuwien.kr.alpha.api.programs.Predicate, java.util.BitSet> coneMemo = new java.util.HashMap<>();
 
@@ -784,7 +752,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 			body.add(literal.getPredicate());
 		}
 		// alpha.test.unsound=positiveCone: UNSOUND fuzz control (support moving along negation is ignored).
-		if (!"positiveCone".equals(System.getProperty("alpha.test.unsound"))) {
+		if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("positiveCone")) {
 			for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getNegativeBody()) {
 				body.add(literal.getPredicate());
 			}
@@ -792,10 +760,14 @@ public final class AlphaSessionImpl implements AlphaSession {
 		coneMemo.clear();
 	}
 
-	/** The add and retract bits of every predicate in p's dependency cone (see {@link #FOUNDEDNESS_CONE}). */
+	/** The add and retract bits of every predicate in p's dependency cone (see {@link #dependencyEdges}). */
 	private java.util.BitSet foundednessCone(at.ac.tuwien.kr.alpha.api.programs.Predicate start) {
 		return coneMemo.computeIfAbsent(start, st -> {
 			java.util.BitSet bits = new java.util.BitSet();
+			// alpha.test.unsound=foundednessNoCondition: UNSOUND fuzz control (foundedness nogoods carry no cone).
+			if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("foundednessNoCondition")) {
+				return bits;
+			}
 			java.util.ArrayDeque<at.ac.tuwien.kr.alpha.api.programs.Predicate> todo = new java.util.ArrayDeque<>();
 			Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> seen = new HashSet<>();
 			todo.add(st);
@@ -805,7 +777,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 				bits.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(p));
 				bits.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateRetractBit(p));
 				// alpha.test.unsound=shallowCone: UNSOUND fuzz control (the cone is only the atom's own predicate).
-				if ("shallowCone".equals(System.getProperty("alpha.test.unsound"))) {
+				if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("shallowCone")) {
 					break;
 				}
 				for (at.ac.tuwien.kr.alpha.api.programs.Predicate q : dependencyEdges.getOrDefault(p, java.util.Collections.emptySet())) {
@@ -817,9 +789,6 @@ public final class AlphaSessionImpl implements AlphaSession {
 			return bits;
 		});
 	}
-
-	/** Predicate bits of all predicates occurring in head-bearing rules (see rebuildPersistentState). */
-	private java.util.BitSet supportPredicates;
 
 	private List<CompiledRule> applyPendingRuleFragments() {
 		List<CompiledRule> allNewRules = new ArrayList<>();
@@ -838,16 +807,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 				if (rule.isConstraint()) {
 					continue;
 				}
-				// Closed-world condition set grows with the program (see rebuildPersistentState); the shared BitSet
-				// is cloned into each foundedness nogood at creation, so this only affects future ones.
 				recordDependencyEdges(rule);
-				markSupportPredicate(rule.getHeadAtom().getPredicate());
-				for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getPositiveBody()) {
-					markSupportPredicate(literal.getPredicate());
-				}
-				for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getNegativeBody()) {
-					markSupportPredicate(literal.getPredicate());
-				}
 				fragmentHeadPredicates.add(rule.getHeadAtom().getPredicate());
 			}
 			// The expanded facts (getFactsByPredicate evaluates intervals such as d(1..3)), not the raw getFacts().
@@ -889,12 +849,6 @@ public final class AlphaSessionImpl implements AlphaSession {
 		untrackedRuleRetracted = false;
 	}
 
-	/** Closed-world retention: an added or a retracted fact over this predicate breaks the foundedness condition. */
-	private void markSupportPredicate(at.ac.tuwien.kr.alpha.api.programs.Predicate predicate) {
-		supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateBit(predicate));
-		supportPredicates.set(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.predicateRetractBit(predicate));
-	}
-
 	private void rebuildPersistentState(Predicate<at.ac.tuwien.kr.alpha.api.programs.Predicate> filter) {
 		ASPCore2Program program = programBuilder.build();
 		NormalProgram normalized = alpha.normalizeProgram(program);
@@ -903,15 +857,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// rules (they're gone). For session-level use we keep the rules in the compiled program and
 		// let the lazy grounder fire them on demand.
 		CompiledProgram compiled = alpha.performInternalProgramConstructionWithoutStratifiedEval(normalized);
-		// EXPERIMENT (closed-world retention of foundedness nogoods): a foundedness nogood stays valid only while no
-		// atom can gain support. Support moves BOTH ways along negation: adding mark(c) under `b(X) :- ..., not mark(X)`
-		// removes b(c)'s support, which can give support to anything that depends on `not b(c)` (directly, or through
-		// an even loop such as in/out). So ANY added or retracted fact over a predicate occurring anywhere in a
-		// head-bearing rule (head, positive or negative body) breaks the condition; only predicates that occur in
-		// constraints alone never do (head-bearing rules cannot be added to a live session). Found by RetentionFuzz
-		// (experiments/fuzz/traces/closedworld-negbody-add.txt): the earlier rule "add over head or positive body,
-		// retract over negative body" missed both directions.
-		this.supportPredicates = new java.util.BitSet();
+		// Closed-world retention: a foundedness nogood stays valid only while no atom of its cone can gain support.
+		// Support moves BOTH ways along negation: adding mark(c) under `b(X) :- ..., not mark(X)` removes b(c)'s
+		// support, which can give support to anything that depends on `not b(c)`. So any added or retracted fact over a
+		// cone predicate breaks the condition, and the cone follows negative bodies too. Found by RetentionFuzz
+		// (experiments/fuzz/traces/closedworld-negbody-add.txt).
 		dependencyEdges.clear();
 		coneMemo.clear();
 		for (at.ac.tuwien.kr.alpha.core.programs.rules.CompiledRule rule : compiled.getRules()) {
@@ -919,13 +869,6 @@ public final class AlphaSessionImpl implements AlphaSession {
 				continue;
 			}
 			recordDependencyEdges(rule);
-			markSupportPredicate(rule.getHeadAtom().getPredicate());
-			for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getPositiveBody()) {
-				markSupportPredicate(literal.getPredicate());
-			}
-			for (at.ac.tuwien.kr.alpha.api.programs.literals.Literal literal : rule.getNegativeBody()) {
-				markSupportPredicate(literal.getPredicate());
-			}
 		}
 
 		this.atomStore = new AtomStoreImpl();

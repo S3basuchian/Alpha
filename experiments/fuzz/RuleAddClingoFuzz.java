@@ -34,7 +34,7 @@ import at.ac.tuwien.kr.alpha.api.programs.atoms.Atom;
  * On a mismatch the accumulated program is also solved by a fresh Alpha session to tell session bugs from
  * base-Alpha/normalization bugs.
  *
- * Needs -Dalpha.session.headRules=true. Usage: RuleAddClingoFuzz <seconds> <seed> [heuristic]
+ * Usage: RuleAddClingoFuzz <seconds> <seed> [heuristic]
  */
 public final class RuleAddClingoFuzz {
 

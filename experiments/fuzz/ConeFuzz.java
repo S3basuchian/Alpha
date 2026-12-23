@@ -16,12 +16,12 @@ import java.util.stream.Collectors;
 
 /**
  * Differential fuzzer (session vs clingo) aimed at closed-world retention of FOUNDEDNESS nogoods, in particular at the
- * per-predicate dependency cone (-Dalpha.session.foundednessCone=true). Programs have several unary derived predicates
+ * per-predicate dependency cone. Programs have several unary derived predicates
  * q1..qk with positive recursion through binary edges (unfounded loops), even loops (choices), negation chains between
  * them, and input predicates f1..f3 / e. Every shot adds or retracts a few facts over inputs AND over derived
  * predicates, so a fact lands sometimes inside and sometimes outside the cone of a learned foundedness nogood.
  * With -Dfuzz.rules=true shots also add derived rules (that pull predicates into cones) and retract them.
- * Usage: ConeFuzz <seconds> <seed>   (needs -Dalpha.session.headRules=true; trace dir: -Dfuzz.traceDir)
+ * Usage: ConeFuzz <seconds> <seed>   (trace dir: -Dfuzz.traceDir)
  */
 public final class ConeFuzz {
 	static final boolean RULES = Boolean.getBoolean("fuzz.rules");
@@ -188,8 +188,8 @@ public final class ConeFuzz {
 				}
 			}
 		}
-		System.out.printf("ConeFuzz mode=%s cone=%s rules=%s sessions=%d comparisons=%d (enumerations %d, unsat %d, skipped %d) fact-adds=%d fact-dels=%d rule-ops=%d divergences=%d exceptions=%d timeouts=%d%n",
-				System.getProperty("alpha.session.retention", "closedworld"), System.getProperty("alpha.session.foundednessCone", "false"), RULES,
+		System.out.printf("ConeFuzz mode=%s rules=%s sessions=%d comparisons=%d (enumerations %d, unsat %d, skipped %d) fact-adds=%d fact-dels=%d rule-ops=%d divergences=%d exceptions=%d timeouts=%d%n",
+				System.getProperty("alpha.session.retention", "closedworld"), RULES,
 				sessions, comparisons, enums, unsat, skipped, adds, dels, ruleOps, divergences, errors, timeouts);
 		System.exit(0);
 	}

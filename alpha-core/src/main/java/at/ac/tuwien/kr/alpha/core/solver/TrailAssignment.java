@@ -145,18 +145,8 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	 * The next atom that was true in the previous answer set, in a fixed order, or -1 when there is none or the
 	 * replay has stopped. The caller checks whether it is an open choice; each atom is offered once per shot.
 	 */
-	/**
-	 * TEMP experiment: -Dalpha.test.guidance = full (default) | replay | restart | none. full = replay until the first
-	 * conflict + TRUE preference for the whole shot; replay = replay only, no preference; restart = replay + preference
-	 * until the shot's first restart; none = no guidance. Restarts are unaffected.
-	 */
-	private static final String GUIDANCE = System.getProperty("alpha.test.guidance",
-			Boolean.getBoolean("alpha.test.noGuidance") ? "none" : "full");
-	private static final boolean NO_GUIDANCE = "none".equals(GUIDANCE);
-	private boolean preferenceActive = true;
-
 	public int nextModelTrueAtom() {
-		if (NO_GUIDANCE || !previousShotModelAvailable || !replayActive || modelCursor >= modelTrueAtoms.length) {
+		if (!previousShotModelAvailable || !replayActive || modelCursor >= modelTrueAtoms.length) {
 			return -1;
 		}
 		return modelTrueAtoms[modelCursor++];
@@ -164,7 +154,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 
 	/** @return 1 if the atom was true in the previous answer set (prefer TRUE), else 0 (no preference). */
 	public int getPreferredPhase(int atom) {
-		if (NO_GUIDANCE || !preferenceActive || "replay".equals(GUIDANCE) || !previousShotModelAvailable || atom >= modelPhase.length) {
+		if (!previousShotModelAvailable || atom >= modelPhase.length) {
 			return 0;
 		}
 		return modelPhase[atom] == 1 ? 1 : 0;
@@ -175,29 +165,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		replayActive = false;
 	}
 
-	/** A restart happened in this shot (TEMP guidance experiment). */
-	public void restartOccurred() {
-		if ("restart".equals(GUIDANCE)) {
-			preferenceActive = false;
-		}
-	}
-
-	/** TEMP experiment -Dalpha.test.phaseSaving=true: last value of each atom when it was backtracked. */
-	public static final boolean PHASE_SAVING = Boolean.getBoolean("alpha.test.phaseSaving");
-	private byte[] savedPhase = new byte[0];
-
-	/** @return 1 (TRUE), 2 (FALSE) or 0 (none) for the atom's saved phase. */
-	public int getSavedPhase(int atom) {
-		return atom < savedPhase.length ? savedPhase[atom] : 0;
-	}
-
-	private static final boolean RESET_PHASES = Boolean.getBoolean("alpha.test.resetPhasesPerShot"); // TEMP
-
 	public void newShot() {
-		if (RESET_PHASES) {
-			Arrays.fill(savedPhase, (byte) 0);
-		}
-		preferenceActive = true;
 		previousShotModelAvailable = modelCaptured;
 		modelCursor = 0;
 		replayActive = true;
@@ -222,7 +190,6 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	private long[] addsWhenAssigned = new long[0];
 	private boolean[] entryIsUpgrade = new boolean[0];
 	private long noGoodAdds;
-	private static final String UNSOUND_TRAIL_REUSE = System.getProperty("alpha.test.unsoundTrailReuse", "");
 
 	/** The store calls this after every nogood it added (level-0 trail reuse). */
 	void noGoodAdded() {
@@ -253,9 +220,9 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	 * @return the length of the kept prefix
 	 */
 	int keepLevelZeroPrefix(java.util.BitSet broken) {
-		// alpha.test.unsoundTrailReuse: UNSOUND fuzz controls. ignoreBroken = retractions and additions cut nothing;
+		// alpha.test.unsound: UNSOUND fuzz controls. ignoreBroken = retractions and additions cut nothing;
 		// ignoreTaint = shot-local entries are kept; noRestart = propagation never restarts for nogoods added later.
-		if ("ignoreBroken".equals(UNSOUND_TRAIL_REUSE)) {
+		if (RetractionDeps.unsound("ignoreBroken")) {
 			broken = new java.util.BitSet();
 		}
 		if (getDecisionLevel() != 0 || !RetractionDeps.TRACK) {
@@ -266,7 +233,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			keep++;
 		}
 		if (keep < trailSize) {
-			final int resumeAt = addsWhenAssigned[keep] == noGoodAdds || "noRestart".equals(UNSOUND_TRAIL_REUSE) ? propagatedWhenAssigned[keep] : 0;
+			final int resumeAt = addsWhenAssigned[keep] == noGoodAdds || RetractionDeps.unsound("noRestart") ? propagatedWhenAssigned[keep] : 0;
 			for (int position = trailSize - 1; position >= keep; position--) {
 				final int atom = atomOf(trail[position]);
 				if (entryIsUpgrade[position]) {
@@ -299,7 +266,7 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 
 	private boolean isLevelZeroEntryKept(int position, java.util.BitSet broken) {
 		final int atom = atomOf(trail[position]);
-		if (taintedAtLevelZero[atom] && !"ignoreTaint".equals(UNSOUND_TRAIL_REUSE) || RetractionDeps.isFactBroken(atom, broken)) {
+		if (taintedAtLevelZero[atom] && !RetractionDeps.unsound("ignoreTaint") || RetractionDeps.isFactBroken(atom, broken)) {
 			return false;
 		}
 		final Antecedent antecedent = entryIsUpgrade[position] ? trueAntecedentAtZero[atom] : impliedBy[atom];
@@ -470,12 +437,6 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			} else {
 				if (getTruth(backtrackAtom) == MBT) {
 					mbtCount--;
-				}
-				if (PHASE_SAVING) { // TEMP experiment: progress saving (Pipatsrisawat & Darwiche 2007)
-					if (savedPhase.length <= backtrackAtom) {
-						savedPhase = Arrays.copyOf(savedPhase, Math.max(values.length, backtrackAtom + 1));
-					}
-					savedPhase[backtrackAtom] = (byte) (getTruth(backtrackAtom).toBoolean() ? 1 : 2);
 				}
 				values[backtrackAtom] = 0;
 			}
@@ -1233,13 +1194,9 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 		}
 	}
 
-	/** TEMP experiment (vivification): current trail length and trail literal access. */
-	public int getTrailSize() {
+	/** The number of entries on the trail. */
+	int getTrailSize() {
 		return trailSize;
-	}
-
-	public int getTrailLiteral(int position) {
-		return trail[position];
 	}
 
 	public TrailBackwardsWalker getTrailBackwardsWalker() {

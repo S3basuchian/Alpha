@@ -29,10 +29,9 @@ import at.ac.tuwien.kr.alpha.api.programs.atoms.Atom;
  *
  * The current contract:
  * <ul>
- *   <li>{@link #add} accepts <em>rules and facts</em> before the first {@link #solve} (i.e., the initial
- *       program). After the first solve, {@link #add} accepts <em>facts only</em>; passing a fragment that
- *       contains rules throws {@link IllegalStateException}. Use {@link #reset} to discard accumulated
- *       state if you need to redefine rules.</li>
+ *   <li>{@link #add} accepts facts, rules and constraints, before and after the first {@link #solve}. After
+ *       the first solve, a rule that cannot be grounded (e.g. an unsafe one) is rejected with an
+ *       {@link IllegalArgumentException} and leaves the session unchanged.</li>
  *   <li>{@link #removeFacts} retracts previously-added <em>facts</em> (rules and constraints cannot be
  *       retracted in this prototype). The next {@link #solve} call will re-derive answer sets under the
  *       remaining facts. Removing a fact that was never added is a no-op.</li>
@@ -41,9 +40,8 @@ import at.ac.tuwien.kr.alpha.api.programs.atoms.Atom;
  *   <li>The session is not thread-safe.</li>
  * </ul>
  *
- * <p>The rule-add restriction closes a learned-nogood soundness gap: adding a rule whose head predicate
- * already has rules from a previous shot would weaken that predicate's existing support and silently
- * invalidate learned nogoods derived against it.
+ * <p>A rule added between shots can give its head predicate new support, exactly like a fact over that predicate, so
+ * learned nogoods that rely on the old support are dropped.
  *
  * <p>Implementation note on incremental fast paths:
  * <ul>
@@ -68,21 +66,19 @@ public interface AlphaSession {
 
 	/**
 	 * Parse the given ASP code and append all of its rules, facts, and inline directives to this session's accumulated
-	 * program. Before the first {@link #solve}, any fragment is accepted; after the first solve, only fact-only
-	 * fragments are accepted (rule-bearing fragments throw {@link IllegalStateException}).
+	 * program, before or after the first {@link #solve}.
 	 *
 	 * @param aspCode an ASP-Core2 program fragment
-	 * @throws IllegalStateException if called after the first {@link #solve} with a rule-bearing fragment
+	 * @throws IllegalArgumentException if called after the first {@link #solve} with a rule that cannot be grounded
 	 */
 	void add(String aspCode);
 
 	/**
-	 * Append an already-parsed program to this session's accumulated program. Before the first {@link #solve},
-	 * any program is accepted; after the first solve, only fact-only programs are accepted (rule-bearing
-	 * programs throw {@link IllegalStateException}).
+	 * Append an already-parsed program to this session's accumulated program, before or after the first
+	 * {@link #solve}.
 	 *
 	 * @param program a parsed {@link ASPCore2Program}
-	 * @throws IllegalStateException if called after the first {@link #solve} with a rule-bearing program
+	 * @throws IllegalArgumentException if called after the first {@link #solve} with a rule that cannot be grounded
 	 */
 	void add(ASPCore2Program program);
 

@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
  * retracted (and re-added), and the next shots must still agree with clingo. First-model shots keep their learned
  * nogoods across the shot boundary (enumeration-derived ones are purged), so most shots are first-model shots.
  *
- * Usage: RuleProvenanceFuzz <seconds> <seed>   (needs -Dalpha.session.headRules=true; trace dir: -Dfuzz.traceDir)
+ * Usage: RuleProvenanceFuzz <seconds> <seed>   (trace dir: -Dfuzz.traceDir)
  */
 public final class RuleProvenanceFuzz {
 	static final boolean LATE_RULES = Boolean.getBoolean("fuzz.lateRules");

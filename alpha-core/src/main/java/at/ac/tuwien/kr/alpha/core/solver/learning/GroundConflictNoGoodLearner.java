@@ -50,9 +50,6 @@ import static at.ac.tuwien.kr.alpha.core.solver.NoGoodStore.LBD_NO_VALUE;
  * Copyright (c) 2016-2020, the Alpha Team.
  */
 public class GroundConflictNoGoodLearner {
-	/** Test only: switches off one dependency propagation point; deliberately UNSOUND, the fuzzers must notice. */
-	private static final String UNSOUND_DEPS = System.getProperty("alpha.test.unsoundDeps", "");
-
 	private static final Logger LOGGER = LoggerFactory.getLogger(GroundConflictNoGoodLearner.class);
 
 	private final Assignment assignment;
@@ -283,8 +280,8 @@ public class GroundConflictNoGoodLearner {
 		int[] learnedLiterals = minimization.literals;
 		// Minimization may have resolved through an enumeration nogood the 1UIP walk never visited.
 		transientDerived |= minimization.transientDerived;
-		// alpha.test.unsoundDeps=noMinimization: UNSOUND fuzz control (minimization's dependencies are lost).
-		if (trackDeps && !"noMinimization".equals(UNSOUND_DEPS)) {
+		// alpha.test.unsound=noMinimization: UNSOUND fuzz control (minimization's dependencies are lost).
+		if (trackDeps && !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("noMinimization")) {
 			deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, minimization.retractionDeps);
 		}
 
@@ -315,71 +312,6 @@ public class GroundConflictNoGoodLearner {
 	 * {@code N_s ∪ N_ℓ ∪ N_t}, not of {@code N_s ∪ N_ℓ}, and must be marked transient so it is purged with the
 	 * other transient nogoods at the shot boundary rather than persisting unsoundly.
 	 */
-	/** TEMP experiment -Dalpha.test.recursiveMin=true: MiniSat-style recursive minimization of learned nogoods. */
-	private static final boolean RECURSIVE_MIN = Boolean.getBoolean("alpha.test.recursiveMin");
-	private static final int RECURSIVE_MIN_DEPTH = 200;
-	private final Set<Integer> provenRedundant = new HashSet<>();
-	private final Set<Integer> provenFailed = new HashSet<>();
-
-	/**
-	 * One recursive redundancy check of a learned literal: the literal is redundant if every other literal of its
-	 * antecedent is in the nogood (seen), at decision level 0, or itself redundant. Taint and retraction deps of
-	 * every antecedent / level-0 literal used are collected and committed only if the whole check succeeds.
-	 */
-	private final class RedundancyCheck {
-		final Set<Integer> seen;
-		final boolean trackDeps;
-		boolean taint;
-		java.util.BitSet deps;
-		final List<Integer> newlyProven = new ArrayList<>();
-
-		RedundancyCheck(Set<Integer> seen, boolean trackDeps) {
-			this.seen = seen;
-			this.trackDeps = trackDeps;
-		}
-
-		boolean redundant(int atom, Antecedent antecedent, int depth) {
-			if (depth > RECURSIVE_MIN_DEPTH) {
-				return false;
-			}
-			taint |= antecedent.fromTransient();
-			if (trackDeps) {
-				deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, ((TrailAssignment) assignment).ownDeps(atom, antecedent));
-			}
-			for (int reason : antecedent.getReasonLiterals()) {
-				int a = atomOf(reason);
-				if (a == atom || seen.contains(a) || newlyProven.contains(a) || provenRedundant.contains(a)) {
-					continue;
-				}
-				if (assignment.getWeakDecisionLevel(a) == 0) {
-					Antecedent zero = assignment.getImpliedBy(a);
-					if (zero != null && zero.fromTransient()
-							|| assignment instanceof TrailAssignment && ((TrailAssignment) assignment).isTaintedAtLevelZero(a)) {
-						taint = true;
-					}
-					if (trackDeps) {
-						deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, ((TrailAssignment) assignment).getDepsAtLevelZero(a));
-					}
-					continue;
-				}
-				if (provenFailed.contains(a)) {
-					return false;
-				}
-				Antecedent ante = assignment.getImpliedBy(a);
-				if (ante == null || !redundant(a, ante, depth + 1)) {
-					provenFailed.add(a);
-					return false;
-				}
-				newlyProven.add(a);
-			}
-			return true;
-		}
-
-		void commit() {
-			provenRedundant.addAll(newlyProven);
-		}
-	}
-
 	private static final class MinimizationResult {
 		final int[] literals;
 		final boolean transientDerived;
@@ -392,8 +324,6 @@ public class GroundConflictNoGoodLearner {
 	}
 
 	private MinimizationResult minimizeLearnedLiterals(List<Integer> resolutionLiterals, Set<Integer> seenAtoms) {
-		provenRedundant.clear();
-		provenFailed.clear();
 		int[] learnedLiterals = new int[resolutionLiterals.size()];
 		int i = 0;
 		// Removing a literal here is an extra resolution step through the nogood that implied it. If that
@@ -417,8 +347,8 @@ public class GroundConflictNoGoodLearner {
 						|| assignment instanceof TrailAssignment && ((TrailAssignment) assignment).isTaintedAtLevelZero(atomOf(resolutionLiteral))) {
 					transientDerived = true;
 				}
-				// alpha.test.unsoundDeps=noLevelZero: UNSOUND fuzz control (dropped level-0 literals add no dependencies).
-				if (trackDeps && !"noLevelZero".equals(UNSOUND_DEPS)) {
+				// alpha.test.unsound=noLevelZero: UNSOUND fuzz control (dropped level-0 literals add no dependencies).
+				if (trackDeps && !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("noLevelZero")) {
 					// Dropping a level-0 literal relies on every unit behind its level-0 derivation.
 					deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, ((TrailAssignment) assignment).getDepsAtLevelZero(atomOf(resolutionLiteral)));
 				}
@@ -427,17 +357,6 @@ public class GroundConflictNoGoodLearner {
 			if (antecedent == null) {
 				// The resolutionLiteral is a decision, keep it.
 				learnedLiterals[i++] = resolutionLiteral;
-			} else if (RECURSIVE_MIN) {
-				RedundancyCheck check = new RedundancyCheck(seenAtoms, trackDeps);
-				if (check.redundant(atomOf(resolutionLiteral), antecedent, 0)) {
-					check.commit();
-					transientDerived |= check.taint;
-					if (trackDeps) {
-						deps = at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(deps, check.deps);
-					}
-				} else {
-					learnedLiterals[i++] = resolutionLiteral;
-				}
 			} else {
 				for (int antecedentReasonLiteral : antecedent.getReasonLiterals()) {
 					// Only add current resolutionLiteral if at least one of its antecedents has not been seen already.

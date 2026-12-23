@@ -433,7 +433,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 			// if it was added then immediately retracted, so drain first.
 			if (workingMemory.contains(predicate)) {
 				IndexedInstanceStorage positive = workingMemory.get(predicate, true);
-				if ("drainRecent".equals(System.getProperty("alpha.test.unsoundFactRetract"))) {
+				if (at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("drainRecent")) {
 					positive.markRecentlyAddedInstancesDone();
 					if (positive.containsInstance(instance)) {
 						positive.removeInstance(instance);
@@ -454,7 +454,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 					droppedUnitNoGoodIds.add(unitNoGoodId);
 					// The unit may still be queued (fact added, then retracted before any getNoGoods, e.g. after an
 					// unconsumed solve): it must never reach the solver.
-					if (!"keepPendingUnit".equals(System.getProperty("alpha.test.unsoundFactRetract"))) {
+					if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("keepPendingUnit")) {
 						pendingFactUnitNoGoods.removeIf(u -> atomOf(u.getLiteral(0)) == atomId);
 					}
 				}
@@ -590,8 +590,8 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 			// A new defining rule can make a previously unique-headed predicate non-unique (or, rarely, the
 			// reverse); force a recompute of the support-nogood-eligible set before the next grounding.
 			uniqueHeadSetDirty = true;
-			// alpha.test.unsoundFrozenJustification: UNSOUND fuzz control (justification ignores added rules).
-			if (!rule.isConstraint() && !Boolean.getBoolean("alpha.test.unsoundFrozenJustification")) {
+			// alpha.test.unsound=frozenJustification: UNSOUND fuzz control (justification ignores added rules).
+			if (!rule.isConstraint() && !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("frozenJustification")) {
 				analyzeUnjustified.addDefiningRule(rule);
 			}
 			for (Predicate predicate : rule.getOccurringPredicates()) {
@@ -850,7 +850,6 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 		}
 	}
 
-	private static final boolean INCREMENTAL_ANSWER_SETS = !"false".equals(System.getProperty("alpha.session.incrementalAnswerSets"));
 	private final Map<Predicate, SortedAtoms> sortedAtomsByPredicate = new LinkedHashMap<>();
 	/** Per atom id: already in {@link #sortedAtomsByPredicate}, or known to never be part of an answer set. */
 	private final java.util.BitSet seenInAnswerSets = new java.util.BitSet();
@@ -894,7 +893,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 
 	@Override
 	public AnswerSet assignmentToAnswerSet(Iterable<Integer> trueAtoms) {
-		if (sessionMode && INCREMENTAL_ANSWER_SETS) {
+		if (sessionMode) {
 			return sessionAnswerSet(trueAtoms);
 		}
 		Map<Predicate, SortedSet<Atom>> predicateInstances = new LinkedHashMap<>();
@@ -922,30 +921,25 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 		}
 
 		// Add true atoms from facts.
-		// In session mode, facts are already represented as real atoms in the assignment (via unit
-		// nogoods), so they appear in trueAtoms and are picked up by the loop above — re-adding them
-		// here is redundant (TreeSet dedups but the iteration is wasted work).
-		if (!sessionMode) {
-			for (Map.Entry<Predicate, LinkedHashSet<Instance>> facts : factsFromProgram.entrySet()) {
-				Predicate factPredicate = facts.getKey();
-				// Skip atoms over internal predicates.
-				if (factPredicate.isInternal()) {
-					continue;
-				}
-				// Skip filtered predicates.
-				if (!filter.test(factPredicate)) {
-					continue;
-				}
-				// Skip predicates without any instances.
-				if (facts.getValue().isEmpty()) {
-					continue;
-				}
-				knownPredicates.add(factPredicate);
-				predicateInstances.putIfAbsent(factPredicate, new TreeSet<>());
-				for (Instance factInstance : facts.getValue()) {
-					SortedSet<Atom> instances = predicateInstances.get(factPredicate);
-					instances.add(Atoms.newBasicAtom(factPredicate, factInstance.terms));
-				}
+		for (Map.Entry<Predicate, LinkedHashSet<Instance>> facts : factsFromProgram.entrySet()) {
+			Predicate factPredicate = facts.getKey();
+			// Skip atoms over internal predicates.
+			if (factPredicate.isInternal()) {
+				continue;
+			}
+			// Skip filtered predicates.
+			if (!filter.test(factPredicate)) {
+				continue;
+			}
+			// Skip predicates without any instances.
+			if (facts.getValue().isEmpty()) {
+				continue;
+			}
+			knownPredicates.add(factPredicate);
+			predicateInstances.putIfAbsent(factPredicate, new TreeSet<>());
+			for (Instance factInstance : facts.getValue()) {
+				SortedSet<Atom> instances = predicateInstances.get(factPredicate);
+				instances.add(Atoms.newBasicAtom(factPredicate, factInstance.terms));
 			}
 		}
 
@@ -1154,13 +1148,13 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	}
 
 	private static boolean ruleDeps0Disabled() {
-		return !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK || "noRuleBits".equals(System.getProperty("alpha.test.unsoundRuleRetract"));
+		return !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK || at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("noRuleBits");
 	}
 
 	/**
 	 * The condition set every nogood of this rule's ground instances carries, so learned nogoods derived through them
 	 * are dropped when the rule is retracted (and only those). Null when retention does not track dependencies (then a
-	 * rule retraction drops every learned nogood). alpha.test.unsoundRuleRetract=noRuleBits: UNSOUND fuzz control.
+	 * rule retraction drops every learned nogood). alpha.test.unsound=noRuleBits: UNSOUND fuzz control.
 	 */
 	private java.util.BitSet ruleDeps(CompiledRule rule) {
 		if (ruleDeps0Disabled()) {
@@ -1215,7 +1209,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 			for (ArrayList<FirstBindingAtom> list : rulesUsingPredicateWorkingMemory.values()) {
 				list.removeIf(fba -> fba.rule.getRuleId() == id);
 			}
-			if (!rule.isConstraint() && !"noJustRemove".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+			if (!rule.isConstraint() && !at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("noJustRemove")) {
 				analyzeUnjustified.removeDefiningRule(rule);
 			}
 			Set<Integer> ids = ruleIdToNoGoodIds.remove(id);
@@ -1225,8 +1219,8 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 		}
 		// Removing a rule can make another rule of the same head predicate the unique one; recompute before grounding.
 		uniqueHeadSetDirty = true;
-		// alpha.test.unsoundRuleRetract=noOwnership: UNSOUND fuzz control (shared nogoods are removed too).
-		if (!"noOwnership".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+		// alpha.test.unsound=noOwnership: UNSOUND fuzz control (shared nogoods are removed too).
+		if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.unsound("noOwnership")) {
 			for (Set<Integer> ids : ruleIdToNoGoodIds.values()) {
 				candidates.removeAll(ids);
 			}
@@ -1242,33 +1236,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	}
 
 	// Ideally, this method should be private. It's only visible because NaiveGrounderTest needs to access it.
-	// TEMP diagnosis: -Dalpha.debug.ruleTiming=true prints grounding time / calls / results per non-ground rule at exit.
-	private static final boolean RULE_TIMING = Boolean.getBoolean("alpha.debug.ruleTiming");
-	private static final java.util.Map<String, long[]> RULE_TIMES = new java.util.concurrent.ConcurrentHashMap<>();
-	static {
-		if (RULE_TIMING) {
-			Runtime.getRuntime().addShutdownHook(new Thread(() -> RULE_TIMES.entrySet().stream()
-					.sorted((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]))
-					.forEach(e -> System.out.printf("  RULETIME %8.3fs calls=%d results=%d  %s%n", e.getValue()[0] / 1e9,
-							e.getValue()[1], e.getValue()[2], e.getKey()))));
-		}
-	}
-
 	BindingResult getGroundInstantiations(CompiledRule rule, RuleGroundingOrder groundingOrder, Substitution partialSubstitution,
-			Assignment currentAssignment) {
-		if (RULE_TIMING) {
-			long t0 = System.nanoTime();
-			BindingResult r = getGroundInstantiationsTimed(rule, groundingOrder, partialSubstitution, currentAssignment);
-			long[] acc = RULE_TIMES.computeIfAbsent(rule.toString() + "  [order " + groundingOrder + "]", x -> new long[3]);
-			acc[0] += System.nanoTime() - t0;
-			acc[1]++;
-			acc[2] += r.size();
-			return r;
-		}
-		return getGroundInstantiationsTimed(rule, groundingOrder, partialSubstitution, currentAssignment);
-	}
-
-	private BindingResult getGroundInstantiationsTimed(CompiledRule rule, RuleGroundingOrder groundingOrder, Substitution partialSubstitution,
 			Assignment currentAssignment) {
 		int tolerance = heuristicsConfiguration.getTolerance(rule.isConstraint());
 		if (tolerance < 0) {

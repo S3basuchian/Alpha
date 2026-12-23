@@ -16,7 +16,7 @@ import at.ac.tuwien.kr.alpha.api.impl.AlphaImpl;
 
 /**
  * Generic shot-file driver: base.lp (rules), then shot-K.del.lp / shot-K.add.lp (one fact or rule per line), K = 1, 2, ...
- * Rule lines (with ":-") are retracted with AlphaSessionImpl#removeRules; adding them needs -Dalpha.session.headRules=true.
+ * Rule lines (with ":-") are added with AlphaSession#add and retracted with AlphaSessionImpl#removeRules.
  * Modes: live (one session, facts added and retracted in place) or batch (new session per shot).
  * One answer set per shot. Usage: ShotFileBenchmark <dir> <live|batch> [capSeconds] [showPredicate]
  */

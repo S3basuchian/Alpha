@@ -29,7 +29,6 @@ package at.ac.tuwien.kr.alpha.core.solver;
 
 import static at.ac.tuwien.kr.alpha.commons.util.Util.oops;
 import static at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.atomOf;
-import static at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.isPositive;
 import static at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.atomToLiteral;
 import static at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.atomToNegatedLiteral;
 import static at.ac.tuwien.kr.alpha.core.solver.NoGoodStore.LBD_NO_VALUE;
@@ -188,14 +187,13 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 				learnFromConflict(conflictCause);
 				// Luby restarts, only in shots that start with a stored answer set of an earlier shot (AlphaInc
 				// sessions after their first shot); plain Alpha and rebuilt sessions never restart.
-				if (!NO_RESTARTS && assignment instanceof TrailAssignment && (RESTART_ALWAYS || ((TrailAssignment) assignment).hasPreviousShotModel())
+				if (assignment instanceof TrailAssignment && ((TrailAssignment) assignment).hasPreviousShotModel()
 						&& ++conflictsSinceRestart >= luby(restartIndex) * (long) RESTART_UNIT
 						&& !searchState.isSearchSpaceCompletelyExplored && assignment.getDecisionLevel() > 0) {
 					dbgRestarts++;
 					conflictsSinceRestart = 0;
 					restartIndex++;
 					choiceManager.backjump(0);
-					((TrailAssignment) assignment).restartOccurred();
 				}
 			} else if (assignment.didChange()) {
 				LOGGER.debug("Updating grounder with new assignments and (potentially) obtaining new NoGoods.");
@@ -232,234 +230,17 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		}
 		getNoGoodsFromGrounderAndIngest();
 		searchState.hasBeenInitialized = true;
-		if (VIVIFY && !searchState.isSearchSpaceCompletelyExplored && assignment instanceof TrailAssignment
-				&& ((TrailAssignment) assignment).hasPreviousShotModel() && store instanceof NoGoodStoreAlphaRoaming) {
-			vivifyLearnedNoGoods();
-		}
-	}
-
-	/** TEMP experiment -Dalpha.test.vivify=true: strengthen the kept learned nogoods at the start of a shot. */
-	private static final boolean VIVIFY = Boolean.getBoolean("alpha.test.vivify");
-	/** Budget of probe decisions per shot. */
-	private static final int VIVIFY_BUDGET = Integer.getInteger("alpha.test.vivifyBudget", 50000);
-	/** TEMP bisection: which strengthening rules are on (z = drop level-0 true, t = drop implied true, f = implied false, c = conflict). */
-	private static final String VIVIFY_RULES = System.getProperty("alpha.test.vivifyRules", "ztfc");
-	private static final boolean VIVIFY_TRACE = Boolean.getBoolean("alpha.debug.vivifyTrace");
-	private final StringBuilder vivTrace = new StringBuilder();
-
-	private String reasonString(Antecedent a) {
-		StringBuilder b = new StringBuilder("{");
-		for (int l : a.getReasonLiterals()) {
-			b.append(atomStore.literalToString(l)).append(' ');
-		}
-		return b.append('}').toString();
-	}
-	private long statVivProbed;
-	private long statVivShortened;
-	private long statVivLitsRemoved;
-	private long statVivSkippedTaint;
-
-	/**
-	 * Vivification (Piette et al. 2008; CaDiCaL/clasp inprocessing) of the multi-ary learned nogoods at decision
-	 * level 0 of a new shot. For nogood {l1..ln}: assign l1, l2, ... true one decision level each and propagate.
-	 * A conflict after li gives {l1..li}; a later literal already true is dropped; a later literal already false
-	 * gives {l1..li, lj}. The strengthened nogood relies on every nogood that propagated during the probe, so its
-	 * retraction deps are the union over all of them (a superset of the real derivation; sound, maybe less
-	 * retained). A probe that touches a transient or level-0-tainted nogood is abandoned.
-	 */
-	private void vivifyLearnedNoGoods() {
-		if (assignment.getDecisionLevel() != 0 || store.propagate() != null) {
-			return;
-		}
-		final NoGoodStoreAlphaRoaming roaming = (NoGoodStoreAlphaRoaming) store;
-		final TrailAssignment trail = (TrailAssignment) assignment;
-		final boolean trackDeps = RetractionDeps.TRACK;
-		int budget = VIVIFY_BUDGET;
-		for (WatchedNoGood wng : roaming.learnedWatchedSnapshot()) {
-			if (budget <= 0) {
-				break;
-			}
-			final int n = wng.size();
-			if (n < 3) {
-				continue;
-			}
-			statVivProbed++;
-			vivTrace.setLength(0);
-			final int start = trail.getTrailSize();
-			// Copy first: propagation moves the watches and thereby reorders the WatchedNoGood's literal array.
-			final int[] lits = new int[n];
-			for (int i = 0; i < n; i++) {
-				lits[i] = wng.getLiteral(i);
-			}
-			final int[] kept = new int[n];
-			int k = 0;
-			boolean taint = false;
-			boolean done = false;
-			boolean changed = false;
-			ConflictCause conflict = null;
-			java.util.BitSet zeroDeps = null;
-			for (int i = 0; i < n && !done; i++) {
-				final int lit = lits[i];
-				final int atom = atomOf(lit);
-				final ThriceTruth truth = assignment.getTruth(atom);
-				if (truth != null) {
-					final boolean holds = truth.toBoolean() == isPositive(lit);
-					if (assignment.getWeakDecisionLevel(atom) == 0) {
-						if (!holds) {
-							// Satisfied at level 0: the nogood is inactive in this shot, leave it alone.
-							k = -1;
-							done = true;
-							break;
-						}
-						if (trail.isTaintedAtLevelZero(atom)) {
-							taint = true;
-							done = true;
-							break;
-						}
-						if (trackDeps) {
-							zeroDeps = RetractionDeps.union(zeroDeps, trail.getDepsAtLevelZero(atom));
-						}
-						if (VIVIFY_RULES.indexOf('z') < 0) {
-							taint = true;
-							done = true;
-							break;
-						}
-						changed = true;	// a level-0 true literal is dropped
-						continue;
-					}
-					if (holds) {
-						if (VIVIFY_RULES.indexOf('t') < 0) {
-							taint = true;
-							done = true;
-							break;
-						}
-						changed = true;	// implied true by the earlier literals: drop it
-						if (VIVIFY_TRACE) {
-							Antecedent why = assignment.getImpliedBy(atom);
-							vivTrace.append("  drop ").append(atomStore.literalToString(lit)).append(" truth=").append(truth)
-									.append("@").append(assignment.getWeakDecisionLevel(atom)).append(" by ")
-									.append(why == null ? "DECISION?" : reasonString(why)).append('\n');
-						}
-						continue;
-					}
-					if (VIVIFY_RULES.indexOf('f') < 0) {
-						taint = true;
-						done = true;
-						break;
-					}
-					// Implied false by the earlier literals: {kept.., lit} is implied.
-					kept[k++] = lit;
-					changed |= i < n - 1;
-					done = true;
-					break;
-				}
-				kept[k++] = lit;
-				budget--;
-				choiceManager.choose(new Choice(atom, isPositive(lit), false));
-				conflict = store.propagate();
-				if (conflict != null) {
-					if (VIVIFY_RULES.indexOf('c') < 0) {
-						taint = true;
-					}
-					changed |= i < n - 1;
-					done = true;
-				}
-			}
-			java.util.BitSet deps = trackDeps ? RetractionDeps.union(wng.retractionDeps(), zeroDeps) : null;
-			if (!taint && changed && k > 0) {
-				// Collect what the probe relied on: every implication on the trail since the probe started, and
-				// the conflicting nogood.
-				final int end = trail.getTrailSize();
-				for (int pos = start; pos < end && !taint; pos++) {
-					final int a = atomOf(trail.getTrailLiteral(pos));
-					if (assignment.getWeakDecisionLevel(a) == 0) {
-						taint |= trail.isTaintedAtLevelZero(a);
-						if (trackDeps) {
-							deps = RetractionDeps.union(deps, trail.getDepsAtLevelZero(a));
-						}
-						continue;
-					}
-					final Antecedent ante = assignment.getImpliedBy(a);
-					if (ante == null) {
-						continue;
-					}
-					taint |= ante.fromTransient();
-					if (trackDeps) {
-						deps = RetractionDeps.union(deps, trail.ownDeps(a, ante));
-					}
-					for (int r : ante.getReasonLiterals()) {
-						final int b = atomOf(r);
-						if (assignment.isAssigned(b) && assignment.getWeakDecisionLevel(b) == 0) {
-							taint |= trail.isTaintedAtLevelZero(b);
-							if (trackDeps) {
-								deps = RetractionDeps.union(deps, trail.getDepsAtLevelZero(b));
-							}
-						}
-					}
-				}
-				if (conflict != null && !taint) {
-					final Antecedent ca = conflict.getAntecedent();
-					if (ca == null) {
-						taint = true;
-					} else {
-					taint |= ca.fromTransient();
-					if (trackDeps) {
-						deps = RetractionDeps.union(deps, ca.retractionDeps());
-					}
-					for (int r : ca.getReasonLiterals()) {
-						final int b = atomOf(r);
-						if (assignment.isAssigned(b) && assignment.getWeakDecisionLevel(b) == 0) {
-							taint |= trail.isTaintedAtLevelZero(b);
-							if (trackDeps) {
-								deps = RetractionDeps.union(deps, trail.getDepsAtLevelZero(b));
-							}
-						}
-					}
-					}
-				}
-			}
-			choiceManager.backjump(0);
-			if (taint) {
-				statVivSkippedTaint++;
-				continue;
-			}
-			if (!changed || k <= 0 || k >= n) {
-				continue;
-			}
-			final NoGood stronger = NoGood.learnt(java.util.Arrays.copyOf(kept, k));
-			if (VIVIFY_TRACE && vivTrace.length() > 0) {
-				System.err.println("VIVTRACE " + atomStore.noGoodToString(wng) + " ==> " + atomStore.noGoodToString(stronger) + "\n" + vivTrace);
-			}
-			stronger.setRetractionDeps(deps);
-			statVivShortened++;
-			statVivLitsRemoved += n - k;
-			roaming.removeLearnedWatched(wng);
-			if (!addAndBackjumpIfNecessary(grounder.register(stronger), stronger, k)) {
-				searchState.isSearchSpaceCompletelyExplored = true;
-				return;
-			}
-			if (assignment.getDecisionLevel() != 0) {
-				choiceManager.backjump(0);
-			}
-			if (store.propagate() != null) {
-				// A strengthened unit/binary nogood exposed a level-0 conflict: let the main loop handle it.
-				return;
-			}
-		}
-		if (Boolean.getBoolean("alpha.debug.vivifyLog")) {
-			System.err.printf("VIVIFY probed=%d shortened=%d litsRemoved=%d skippedTaint=%d%n",
-					statVivProbed, statVivShortened, statVivLitsRemoved, statVivSkippedTaint);
-		}
 	}
 
 	/**
 	 * Resets this solver for a fresh monotone (add-only) shot on the extended program state, keeping the live
 	 * solver and its entire nogood store (structural nogoods and their watches are untouched — no re-ingest).
-	 * The whole trail is cleared (T ← ∅), so every ordinary two-watched-literal watch is trivially valid; the
-	 * previous shot's enumeration nogoods (and any foundedness-tainted resolvents, tagged TRANSIENT) are
+	 * The trail is cut back to its longest level-0 prefix that is still derivable (see
+	 * {@link TrailAssignment#keepLevelZeroPrefix}), or cleared entirely (T ← ∅) after an exhausted search, a rule
+	 * retraction, or in the retention modes without dependency tracking; the previous shot's enumeration nogoods (and any foundedness-tainted resolvents, tagged TRANSIENT) are
 	 * purged; the ordinary LEARNT nogoods are kept — they are classical resolvents, entailed by N_s ∪ N_l and
 	 * monotone under add_F/add_C, so they stay sound across an add-only shot. The surviving fact/structural
-	 * units are re-forced at dl 0 and VSIDS activity is reset. The caller passes every surviving unit nogood,
+	 * units are re-forced at dl 0; VSIDS activity is kept. The caller passes every surviving unit nogood,
 	 * since the full clear un-forced them all.
 	 *
 	 * <p>Retraction shots go through {@link #retractInPlace(Collection)}, which additionally drops <em>all</em>
@@ -541,7 +322,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	 * dl-0 propagations are undone; {@link WritableAssignment#clear() clear the whole trail} (T ← ∅), after
 	 * which every kept watch is trivially valid; optionally drop all learned nogoods; re-register the choice
 	 * callbacks that {@code clear()} wiped; {@link NoGoodStore#reassertUnits(Collection) re-force the surviving
-	 * units} at dl 0; and reset VSIDS activity. No re-ingest of structural nogoods is needed.
+	 * units} at dl 0. VSIDS activity is kept. No re-ingest of structural nogoods is needed.
 	 *
 	 * @param dropAllLearned drop every learned nogood (retraction); otherwise keep the sound LEARNT ones
 	 */
@@ -575,18 +356,18 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		// Level-0 trail reuse: keep the part of the level-0 trail that the next shot would re-derive anyway. Not after
 		// an exhausted search (a level-0 conflict may have left propagation or ingestion incomplete), not when a rule is
 		// retracted, and not when learned nogoods are dropped without looking at their dependencies.
-		final boolean reuseTrail = TRAIL_REUSE && RetractionDeps.TRACK && !RetractionDeps.UNSOUND_KEEP_ALL && !structuralNoGoodsRemoved
+		final boolean reuseTrail = RetractionDeps.TRACK && !RetractionDeps.UNSOUND_KEEP_ALL && !structuralNoGoodsRemoved
 				&& assignment instanceof TrailAssignment && searchState.hasBeenInitialized && !searchState.isSearchSpaceCompletelyExplored
 				&& deferredNoGoods.isEmpty() && (!dropAllLearned || retractedUnitAtoms != null);
 		structuralNoGoodsRemoved = false;
 		if (reuseTrail) {
 			final int before = ((TrailAssignment) assignment).getTrailSize();
 			final int kept = ((TrailAssignment) assignment).keepLevelZeroPrefix(retractedUnitAtoms == null ? new java.util.BitSet() : retractedUnitAtoms);
-			if (TRAIL_REUSE_LOG) {
+			if (Boolean.getBoolean("alpha.session.retentionLog")) {
 				System.err.println("TRAIL kept " + kept + " of " + before);
 			}
 		} else {
-		assignment.clear();   // T ← ∅ : every ordinary watch is trivially valid after a full clear
+			assignment.clear();   // T ← ∅ : every ordinary watch is trivially valid after a full clear
 		}
 		if (dropAllLearned) {
 			if (RetractionDeps.TRACK && retractedUnitAtoms != null) {
@@ -598,9 +379,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 				retentionStats[1] += counts[0];
 				retentionStats[2] += counts[1];
 				retentionStats[3] += counts[0] - counts[1];
-				if (RelearnCensus.ON) {
-					System.err.println(RelearnCensus.summary());
-				}
 				if (Boolean.getBoolean("alpha.session.retentionLog")) {
 					System.err.printf("RETENTION mode=%s retracted=%d learned=%d dependent=%d independent=%d%n",
 							RetractionDeps.MODE, retractedUnitAtoms.cardinality(), counts[0], counts[1], counts[0] - counts[1]);
@@ -608,9 +386,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			} else {
 				store.dropAllLearnedNoGoods();
 			}
-		}
-		if (KeepFilter.ON) {
-			store.keepFilter(); // TEMP
 		}
 		if (reuseTrail) {
 			choiceManager.resetKeepingAssignment();
@@ -624,8 +399,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		if (store instanceof NoGoodStoreAlphaRoaming) {
 			((NoGoodStoreAlphaRoaming) store).reassertLearnedUnits();
 		}
-		branchingHeuristic.resetActivity();
-		dbgTraceLeft = Integer.getInteger("alpha.debug.traceDecisions", 0); // TEMP
+		// Heuristic scores (atom activity, sign balances) carry over to the next shot, as in clasp/MiniSat.
 		if (assignment instanceof TrailAssignment) {
 			((TrailAssignment) assignment).newShot();
 		}
@@ -634,9 +408,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		searchState.afterAllAtomsAssigned = false;
 	}
 
-	/** Level-0 trail reuse across shots; -Dalpha.session.trailReuse=false clears the whole trail instead. */
-	private static final boolean TRAIL_REUSE = !"false".equals(System.getProperty("alpha.session.trailReuse"));
-	private static final boolean TRAIL_REUSE_LOG = Boolean.getBoolean("alpha.debug.trailReuseLog");
 	private boolean structuralNoGoodsRemoved;
 
 	// DIAGNOSIS: per-shot counts of nogoods by origin.
@@ -769,7 +540,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			return;
 		}
 		System.out.println("  CONFLICTS (" + event + ") total=" + dbgConflicts + " afterClosing=" + dbgAfterClosing
-				+ " mbtBacktracks=" + dbgMbtBacktracks + " restarts=" + dbgRestarts + " analyzedAdded=" + statAnalyzedAdded);
+				+ " mbtBacktracks=" + dbgMbtBacktracks + " restarts=" + dbgRestarts);
 		dbgRestarts = 0;
 		dbgConflicts = 0;
 		dbgAfterClosing = 0;
@@ -851,11 +622,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 
 		choiceManager.backjump(analysisResult.backjumpLevel);
 		NoGood learnedNoGood = analysisResult.learnedNoGood;
-		lastLearnedSize = learnedNoGood.size();
-		if (RelearnCensus.ON && assignment instanceof TrailAssignment && ((TrailAssignment) assignment).hasPreviousShotModel()) {
-			final NoGood ln = learnedNoGood;
-			RelearnCensus.learned(ln.size(), ln::getLiteral);
-		}
 		if (analysisResult.transientDerived) {
 			// Conflict analysis resolved through a transient nogood, so this resolvent is sound only for the
 			// shot's temporarily-restricted program. Register it as transient so it is purged with N_t at
@@ -889,16 +655,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		}
 		Set<Literal> reasonsForUnjustified = analyzingGrounder.justifyAtom(atomToJustify, assignment);
 		NoGood noGood = noGoodFromJustificationReasons(atomToJustify, reasonsForUnjustified);
-		if (CONFLICT_STATS && dbgMbtBacktracks <= 3 && !reasonsForUnjustified.isEmpty()) { // TEMP diagnosis
-			int falseSel = 0, other = 0;
-			java.util.Map<String, Integer> byPred = new java.util.TreeMap<>();
-			for (Literal l : reasonsForUnjustified) { byPred.merge((l.isNegated() ? "not " : "") + l.getAtom().getPredicate().getName(), 1, Integer::sum);
-				if (l.getAtom().getPredicate().getName().equals("sel")) falseSel++; else other++; }
-			System.out.println("  JUSTIFICATION by predicate " + byPred + " sample=" + reasonsForUnjustified.iterator().next());
-			System.out.println("  JUSTIFICATION nogood size=" + noGood.size() + " selLits=" + falseSel + " otherLits=" + other
-					+ " dl=" + assignment.getDecisionLevel());
-		}
-
 		int noGoodID = grounder.register(noGood);
 		Map<Integer, NoGood> obtained = new LinkedHashMap<>();
 		obtained.put(noGoodID, noGood);
@@ -927,18 +683,14 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		// preserve the sound learned nogoods (drop only the foundedness-tainted subset) instead of dropping N_l
 		// wholesale. In batch (single shot) nothing is ever purged, so the tag only affects lifecycle.
 		statJustification++;
-		if (foundednessCondition != null) {
+		if (foundednessCone != null) {
 			// Closed-world retention: a foundedness nogood stays valid until a fact over a predicate
 			// that can give support (one occurring in a head-bearing rule) is added; retraction only removes
 			// support. Keep it as a droppable nogood carrying that condition instead of purging it every shot.
 			NoGood conditional = NoGood.learnt(reasons);
-			// With a cone, the condition is only the predicates the justified atom's support can depend on.
-			java.util.BitSet condition = foundednessCone != null
-					? (java.util.BitSet) foundednessCone.apply(atomStore.get(atomToJustify).getPredicate()).clone()
-					: (java.util.BitSet) foundednessCondition.clone();
-			// The justified atom itself may be over a predicate that occurs in no head-bearing rule (only in
-			// constraints, or only as facts): it is then missing from foundednessCondition, yet a fact (or, in a
-			// session that accepts them, a rule) added for it gives it support and falsifies this nogood.
+			// The condition covers only the predicates the justified atom's support can depend on.
+			java.util.BitSet condition = (java.util.BitSet) foundednessCone.apply(atomStore.get(atomToJustify).getPredicate()).clone();
+			// A fact or a rule added for the justified atom itself always gives it support and falsifies this nogood.
 			condition.set(RetractionDeps.predicateBit(atomStore.get(atomToJustify).getPredicate()));
 			conditional.setRetractionDeps(condition);
 			conditional.markConditionalCompletion();
@@ -947,22 +699,14 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		return NoGood.transientNoGood(reasons);
 	}
 
-	private java.util.BitSet foundednessCondition;
-
 	/**
-	 * Closed-world retention, optional refinement of {@link #foundednessCondition}: predicate -> the add and retract
-	 * bits of every predicate its support can depend on (see AlphaSessionImpl#foundednessCone). Null: global condition.
+	 * Closed-world retention: predicate -> the add and retract bits of every predicate its support can depend on (see
+	 * AlphaSessionImpl#foundednessCone). Null: foundedness nogoods are transient.
 	 */
 	private java.util.function.Function<at.ac.tuwien.kr.alpha.api.programs.Predicate, java.util.BitSet> foundednessCone;
 
 	public void setFoundednessCone(java.util.function.Function<at.ac.tuwien.kr.alpha.api.programs.Predicate, java.util.BitSet> cone) {
 		this.foundednessCone = cone;
-	}
-
-	/** Closed-world retention: see {@link #noGoodFromJustificationReasons}. */
-	public void setFoundednessCondition(java.util.BitSet supportPredicates) {
-		this.foundednessCondition = supportPredicates;
-		KeepFilter.founded = supportPredicates;
 	}
 
 	private boolean treatConflictAfterClosing(Antecedent violatedNoGood) {
@@ -1126,13 +870,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	 */
 	private boolean fixContradiction(Map.Entry<Integer, NoGood> noGoodEntry, ConflictCause conflictCause) {
 		LOGGER.debug("Attempting to fix violation of {} caused by {}", noGoodEntry.getValue(), conflictCause);
-		if (ANALYZE_ADDED) {
-			Boolean analyzed = analyzeAddedViolatedNoGood(noGoodEntry, conflictCause);
-			if (analyzed != null) {
-				return analyzed;
-			}
-		}
-
 		GroundConflictNoGoodLearner.ConflictAnalysisResult conflictAnalysisResult = learner.analyzeConflictFromAddingNoGood(conflictCause.getAntecedent());
 		if (conflictAnalysisResult == UNSAT) {
 			// Adding a nogood contradicted the decision-level-0 assignment (e.g. a fact/constraint conflicting
@@ -1152,49 +889,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		return addAndBackjumpIfNecessary(noGoodEntry.getKey(), noGoodEntry.getValue(), LBD_NO_VALUE);
 	}
 
-	/**
-	 * TEMP experiment {@code -Dalpha.test.analyzeAdded=true}: a nogood that is already violated when it is added
-	 * (a justification nogood for an unsupported must-be-true atom, or a lazily grounded constraint whose body is
-	 * already true) normally only causes a backjump to one level below its highest literal, and nothing is learned.
-	 * Here it is treated like any other conflict: backjump to its highest level, run 1UIP analysis on it, learn and
-	 * add the resolvent, then add the nogood itself.
-	 *
-	 * @return null if the experiment does not apply (the caller falls back to the plain backjump), else the result.
-	 */
-	private Boolean analyzeAddedViolatedNoGood(Map.Entry<Integer, NoGood> noGoodEntry, ConflictCause conflictCause) {
-		int highest = 0;
-		for (int literal : conflictCause.getAntecedent().getReasonLiterals()) {
-			highest = Math.max(highest, assignment.getWeakDecisionLevel(atomOf(literal)));
-		}
-		if (highest == 0) {
-			return null;
-		}
-		if (assignment.getDecisionLevel() > highest) {
-			choiceManager.backjump(highest);
-		}
-		statAnalyzedAdded++;
-		int dlBefore = assignment.getDecisionLevel();
-		int sizeBefore = conflictCause.getAntecedent().getReasonLiterals().length;
-		Boolean learned = learnBackjumpAddFromConflict(new ConflictCause(conflictCause.getAntecedent())) ? Boolean.TRUE : Boolean.FALSE;
-		if (CONFLICT_STATS && statAnalyzedAdded <= 8) {
-			System.out.println("  ANALYZED-ADD #" + statAnalyzedAdded + " added nogood size=" + sizeBefore + " at dl=" + dlBefore
-					+ " -> learned size=" + lastLearnedSize + " backjump to dl=" + assignment.getDecisionLevel()
-					+ " sample=" + atomStore.noGoodToString(new NoGood(conflictCause.getAntecedent().getReasonLiterals().clone())).substring(0, Math.min(160,
-					atomStore.noGoodToString(new NoGood(conflictCause.getAntecedent().getReasonLiterals().clone())).length())));
-		}
-		if (!learned) {
-			return false;
-		}
-		return addAndBackjumpIfNecessary(noGoodEntry.getKey(), noGoodEntry.getValue(), LBD_NO_VALUE);
-	}
-
-	/** TEMP experiment {@code -Dalpha.test.restartAlways=true}: Luby restarts also without a previous answer set (first shot, batch). */
-	private static final boolean RESTART_ALWAYS = Boolean.getBoolean("alpha.test.restartAlways");
-	private static final boolean NO_RESTARTS = Boolean.getBoolean("alpha.test.noRestarts"); // TEMP diagnosis
-	private static final boolean ANALYZE_ADDED = Boolean.getBoolean("alpha.test.analyzeAdded");
-	private long statAnalyzedAdded;
-	private int lastLearnedSize;
-
 	private boolean choose() {
 		choiceManager.addChoiceInformation(grounder.getChoiceAtoms(), grounder.getHeadsToBodies());
 		choiceManager.updateAssignments();
@@ -1207,7 +901,6 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			int candidate;
 			while ((candidate = trail.nextModelTrueAtom()) != -1) {
 				if (!assignment.isAssigned(candidate) && choiceManager.isActiveChoiceAtom(candidate)) {
-					if (CONFLICT_STATS && dbgTraceLeft > 0) { dbgTraceLeft--; System.out.println("  DEC replay " + atomStore.literalToString(atomToLiteral(candidate, true)) + " dl=" + assignment.getDecisionLevel()); } // TEMP
 					choiceManager.choose(new Choice(atomToLiteral(candidate, true), false));
 					return true;
 				}
@@ -1221,21 +914,10 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 			LOGGER.debug("Branching heuristic chose literal {}", atomStore.literalToString(literal));
 		}
 
-		if (CONFLICT_STATS && dbgTraceLeft > 0) { dbgTraceLeft--; System.out.println("  DEC heur " + atomStore.literalToString(literal) + " head=" + dbgHeadOf(atomOf(literal)) + " dl=" + assignment.getDecisionLevel() + " conflicts=" + dbgConflicts); } // TEMP
 		choiceManager.choose(new Choice(literal, false));
 		return true;
 	}
-	private int dbgTraceLeft = Integer.getInteger("alpha.debug.traceDecisions", 0); // TEMP
-	private String dbgHeadOf(int body) { // TEMP
-		at.ac.tuwien.kr.alpha.api.programs.atoms.Atom atom = atomStore.get(body);
-		if (atom instanceof at.ac.tuwien.kr.alpha.core.programs.atoms.RuleAtom) {
-			RuleAtom.RuleAtomData d = (RuleAtom.RuleAtomData) ((ConstantTerm<?>) (atom.getTerms().get(0))).getObject();
-			return d.getNonGroundRule().toString().replace(" ", "");
-		}
-		return "?";
-	}
 
-	
 	@Override
 	public int getNumberOfChoices() {
 		return choiceManager.getChoices();

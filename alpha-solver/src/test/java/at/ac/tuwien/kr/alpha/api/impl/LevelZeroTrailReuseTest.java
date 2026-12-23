@@ -16,7 +16,7 @@ import at.ac.tuwien.kr.alpha.api.AnswerSet;
 /**
  * Regression tests for the reuse of the level-0 trail across shots and for incrementally built answer sets: after every
  * shot the session is compared with a fresh solve of the accumulated program. The scenarios were found by fuzzing with
- * one of the three cut conditions disabled (-Dalpha.test.unsoundTrailReuse); each fails without "its" condition.
+ * one of the three cut conditions disabled (-Dalpha.test.unsound); each fails without "its" condition.
  */
 public class LevelZeroTrailReuseTest {
 

@@ -227,28 +227,6 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 	 * <p>The caller ({@link DefaultSolver#retractInPlace}) has already cleared the whole assignment, so
 	 * the learned unaries' dl-0 propagations are gone; here we only detach watches and reset counters.
 	 */
-	/** TEMP experiment (vivification): the multi-ary learned nogoods currently in the store. */
-	public java.util.List<WatchedNoGood> learnedWatchedSnapshot() {
-		return new ArrayList<>(learnedNoGoodDeletion.inspectLearnedNoGoods());
-	}
-
-	/** TEMP experiment (vivification): detach one multi-ary learned nogood (it is replaced by a stronger one). */
-	public void removeLearnedWatched(WatchedNoGood wng) {
-		removeFromWatches(wng);
-		learnedNoGoodDeletion.forget(java.util.Collections.singletonList(wng));
-	}
-
-	@Override
-	public void keepFilter() {
-		List<WatchedNoGood> drop = KeepFilter.apply(new ArrayList<>(learnedNoGoodDeletion.inspectLearnedNoGoods()));
-		for (WatchedNoGood wng : drop) {
-			removeFromWatches(wng);
-		}
-		if (!drop.isEmpty()) {
-			learnedNoGoodDeletion.forget(drop);
-		}
-	}
-
 	@Override
 	public void dropAllLearnedNoGoods() {
 		// Multi-ary learned: tracked by LearnedNoGoodDeletion — detach from the watch lists and reset.
@@ -317,17 +295,6 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 			dropAllLearnedNoGoods();
 			return new int[] {total, dependent};
 		}
-		if (RelearnCensus.ON) {
-			for (WatchedNoGood wng : deadWatched) {
-				RelearnCensus.dropped(wng.size(), wng::getLiteral);
-			}
-			for (NoGood ng : deadBinary) {
-				RelearnCensus.dropped(ng.size(), ng::getLiteral);
-			}
-			for (NoGood ng : deadUnary) {
-				RelearnCensus.dropped(ng.size(), ng::getLiteral);
-			}
-		}
 		for (WatchedNoGood wng : deadWatched) {
 			removeFromWatches(wng);
 		}
@@ -378,14 +345,10 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 	 * they would stay inert (and be learned again and again) unless re-asserted. A kept unit is as valid as a kept
 	 * binary or multi-ary learned nogood (same drop logic, same dependency set). One that conflicts with the units
 	 * re-asserted before it is dropped, which is always sound for a learned nogood.
-	 * Off with -Dalpha.session.reassertLearnedUnits=false (A/B measurement only).
 	 *
 	 * @return the number of learned units dropped because they conflicted
 	 */
 	public int reassertLearnedUnits() {
-		if (!REASSERT_LEARNED_UNITS) {
-			return 0;
-		}
 		int conflicts = 0;
 		java.util.Iterator<NoGood> it = learnedUnaryNoGoods.iterator();
 		while (it.hasNext()) {
@@ -398,8 +361,6 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		}
 		return conflicts;
 	}
-
-	static final boolean REASSERT_LEARNED_UNITS = !"false".equals(System.getProperty("alpha.session.reassertLearnedUnits"));
 
 	@Override
 	public void purgeTransientNoGoods() {
@@ -1090,7 +1051,7 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 				return;
 			}
 			if (noGood.getType() == Type.STATIC || noGood.getType() == Type.INTERNAL) {
-				if (!"noStaticBinaryDeps".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+				if (!RetractionDeps.unsound("noStaticBinaryDeps")) {
 					structuralOtherDeps.merge(otherLiteral, noGood.getRetractionDeps(), RetractionDeps::union);
 				}
 			} else {
@@ -1166,8 +1127,8 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 					// learnedOtherDeps is NOT shrunk: another binary nogood with the same other literal (a learned one
 					// still in the store) shares the entry, and losing its bits would let nogoods learned through it
 					// survive a retraction they depend on. Stale bits only over-approximate.
-					// alpha.test.unsoundRuleRetract=shrinkLearnedDeps: UNSOUND fuzz control (the old behaviour).
-					if ("shrinkLearnedDeps".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
+					// alpha.test.unsound=shrinkLearnedDeps: UNSOUND fuzz control (the old behaviour).
+					if (RetractionDeps.unsound("shrinkLearnedDeps")) {
 						learnedOtherDeps.remove(otherLiteral);
 					}
 					return true;

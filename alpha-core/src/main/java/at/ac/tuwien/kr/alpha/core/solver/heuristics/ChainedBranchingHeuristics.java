@@ -88,13 +88,6 @@ public class ChainedBranchingHeuristics implements BranchingHeuristic {
 		}
 	}
 
-	@Override
-	public void resetActivity() {
-		for (BranchingHeuristic element : chain) {
-			element.resetActivity();
-		}
-	}
-
 	public void add(BranchingHeuristic element) {
 		if (chain.contains(element)) {
 			throw oops("Cycle detected in chain of branching heuristics");
