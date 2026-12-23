@@ -80,9 +80,10 @@ class ConstantTermImpl<T extends Comparable<T>> extends AbstractTerm implements 
 
 	@Override
 	public int hashCode() {
-		int result = object.hashCode();
-		result = 31 * result + (symbolic ? 1 : 0);
-		return result;
+		// Spread the bits: integers hash to themselves, and the polynomial list hash of tuples (31 * a + b) and the
+		// additive map hash of substitutions collide massively on small consecutive values otherwise.
+		int result = (31 * object.hashCode() + (symbolic ? 1 : 0)) * 0x9E3779B9;
+		return result ^ (result >>> 15);
 	}
 
 	/**

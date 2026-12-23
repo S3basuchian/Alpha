@@ -73,6 +73,11 @@ public final class RetractionDeps {
 		return (index - 1) * 2;
 	}
 
+	/** Whether the condition "the fact with this atom id is present" is among the broken ones (allocates no index). */
+	static synchronized boolean isFactBroken(int atom, BitSet broken) {
+		return atom < factIndex.length && factIndex[atom] != 0 && broken.get((factIndex[atom] - 1) * 2);
+	}
+
 	private static final java.util.Map<Integer, Integer> RULE_INDEX = new java.util.HashMap<>();
 
 	/**

@@ -21,6 +21,7 @@ import at.ac.tuwien.kr.alpha.api.programs.atoms.Atom;
 import at.ac.tuwien.kr.alpha.api.programs.atoms.BasicAtom;
 import at.ac.tuwien.kr.alpha.api.programs.literals.ComparisonLiteral;
 import at.ac.tuwien.kr.alpha.api.programs.literals.Literal;
+import at.ac.tuwien.kr.alpha.api.programs.terms.ConstantTerm;
 import at.ac.tuwien.kr.alpha.api.programs.terms.Term;
 import at.ac.tuwien.kr.alpha.api.programs.terms.VariableTerm;
 import at.ac.tuwien.kr.alpha.commons.Predicates;
@@ -101,7 +102,7 @@ public class AnalyzeUnjustified {
 	}
 
 	private Set<Literal> analyze(BasicAtom atom, Assignment currentAssignment) {
-		log(pad("Starting analyze, current assignment is: {}"), currentAssignment);
+		log("Starting analyze, current assignment is: {}", currentAssignment);
 		LinkedHashSet<Literal> vL = new LinkedHashSet<>();
 		LinkedHashSet<LitSet> vToDo = new LinkedHashSet<>(Collections.singleton(new LitSet(atom, new LinkedHashSet<>())));
 		LinkedHashSet<LitSet> vDone = new LinkedHashSet<>();
@@ -234,6 +235,9 @@ public class AnalyzeUnjustified {
 			}
 		}
 		Atom b = vB.get(chosenLiteralPos).getAtom();
+		// The exclusion test below, prepared once per exclusion: sigma always maps exactly the variables of b.
+		List<Atom> genericAtoms = null;
+		List<Atom> genericAtomsSubstituted = null;
 		log("Picked literal from body is: {}", b);
 		for (Unifier sigmaY : vY) {
 			Atom bSigmaY = b.substitute(sigmaY);
@@ -265,13 +269,20 @@ public class AnalyzeUnjustified {
 				}
 				Set<VariableTerm> variablesOccurringInSigma = sigma.getMappedVariables();
 				if (Unification.instantiate(bSigmaY, bSigma) != null) {
-					for (Unifier sigmaN : vN) {
-						ArrayList<Term> occurringVariables = new ArrayList<>(variablesOccurringInSigma);
-						occurringVariables.addAll(sigmaN.getMappedVariables());
-						BasicAtom genericAtom = Atoms.newBasicAtom(Predicates.getPredicate("_", occurringVariables.size(), true), occurringVariables);
-						Atom genericSubstituted = genericAtom.substitute(sigmaN).renameVariables("_analyzeTest");
-						if (Unification.instantiate(genericSubstituted, genericAtom.substitute(sigma)) != null) {
-							log("Atom {} is excluded by: {} via {}", genericSubstituted, sigmaN, sigma);
+					if (genericAtoms == null) {
+						genericAtoms = new ArrayList<>(vN.size());
+						genericAtomsSubstituted = new ArrayList<>(vN.size());
+						for (Unifier sigmaN : vN) {
+							ArrayList<Term> occurringVariables = new ArrayList<>(variablesOccurringInSigma);
+							occurringVariables.addAll(sigmaN.getMappedVariables());
+							BasicAtom genericAtom = Atoms.newBasicAtom(Predicates.getPredicate("_", occurringVariables.size(), true), occurringVariables);
+							genericAtoms.add(genericAtom);
+							genericAtomsSubstituted.add(genericAtom.substitute(sigmaN).renameVariables("_analyzeTest"));
+						}
+					}
+					for (int i = 0; i < genericAtoms.size(); i++) {
+						if (Unification.instantiate(genericAtomsSubstituted.get(i), genericAtoms.get(i).substitute(sigma)) != null) {
+							log("Atom is excluded by: {} via {}", genericAtomsSubstituted.get(i), sigma);
 							continue atomLoop;
 						}
 					}
@@ -428,6 +439,9 @@ public class AnalyzeUnjustified {
 		LinkedHashSet<Instance> factInstances = factsFromProgram.get(predicate);
 		if (factInstances != null) {
 			for (Instance factInstance : factInstances) {
+				if (differInGroundConstant(p.getTerms(), factInstance.terms)) {
+					continue;
+				}
 				definingRulesAndFacts.add(new FactOrNonGroundRule(factInstance));
 			}
 		}
@@ -435,6 +449,9 @@ public class AnalyzeUnjustified {
 		HashSet<CompiledRule> rulesDefiningPredicate = definingRules.get(predicate);
 		if (rulesDefiningPredicate != null) {
 			for (CompiledRule nonGroundRule : rulesDefiningPredicate) {
+				if (differInGroundConstant(p.getTerms(), nonGroundRule.getHeadAtom().getTerms())) {
+					continue;
+				}
 				definingRulesAndFacts.add(new FactOrNonGroundRule(nonGroundRule));
 			}
 		}
@@ -464,8 +481,20 @@ public class AnalyzeUnjustified {
 		return rulesWithUnifier;
 	}
 
+	/** Whether two atoms over the same predicate have different constants at some position, i.e. cannot unify. */
+	private static boolean differInGroundConstant(List<Term> left, List<Term> right) {
+		for (int i = 0; i < left.size(); i++) {
+			if (left.get(i) instanceof ConstantTerm && right.get(i) instanceof ConstantTerm && !left.get(i).equals(right.get(i))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private void log(String msg, Object... refs) {
-		LOGGER.trace(pad(msg), refs);
+		if (LOGGER.isTraceEnabled()) {
+			LOGGER.trace(pad(msg), refs);
+		}
 	}
 
 	private static class ReturnExplainUnjust {

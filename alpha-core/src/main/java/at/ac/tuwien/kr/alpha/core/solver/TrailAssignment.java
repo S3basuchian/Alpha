@@ -212,6 +212,109 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	 * (Gardener W=500: 18 GB of garbage over five shots, propagation only, no conflict ever asked for one).
 	 */
 	private static final java.util.BitSet EMPTY_DEPS = new java.util.BitSet();
+
+	/*
+	 * Level-0 trail reuse (see keepLevelZeroPrefix). Per trail position of a level-0 entry: how far propagation had
+	 * come and how many nogoods had been added to the store when the entry was made, and whether the entry is the
+	 * TRUE upgrade of an earlier MBT entry.
+	 */
+	private int[] propagatedWhenAssigned = new int[0];
+	private long[] addsWhenAssigned = new long[0];
+	private boolean[] entryIsUpgrade = new boolean[0];
+	private long noGoodAdds;
+	private static final String UNSOUND_TRAIL_REUSE = System.getProperty("alpha.test.unsoundTrailReuse", "");
+
+	/** The store calls this after every nogood it added (level-0 trail reuse). */
+	void noGoodAdded() {
+		noGoodAdds++;
+	}
+
+	private void recordLevelZeroEntry(boolean upgrade) {
+		final int position = trailSize - 1;
+		propagatedWhenAssigned[position] = nextPositionInTrail;
+		addsWhenAssigned[position] = noGoodAdds;
+		entryIsUpgrade[position] = upgrade;
+	}
+
+	/**
+	 * Level-0 trail reuse: instead of clearing the whole trail at a shot boundary, keep its longest prefix that is
+	 * still derivable from the program of the next shot. A level-0 entry is derived from earlier entries and one
+	 * antecedent, so the prefix ends at the first entry that (1) rests on a transient nogood or on closing, (2) is
+	 * the atom of a retracted fact, or (3) has an antecedent whose own conditions are broken. By induction every
+	 * entry before it follows from nogoods that are kept.
+	 *
+	 * <p>Cutting back to position k is an ordinary backtrack to the moment entry k was made: propagation resumes
+	 * where it stood then. Nogoods added later chose their watches knowing the removed entries, so if there are any,
+	 * propagation restarts at the beginning of the prefix, which revisits every watch of a true literal.
+	 *
+	 * <p>Pre: decision level 0, a tracking retention mode.
+	 *
+	 * @param broken the condition bits broken in this shot boundary
+	 * @return the length of the kept prefix
+	 */
+	int keepLevelZeroPrefix(java.util.BitSet broken) {
+		// alpha.test.unsoundTrailReuse: UNSOUND fuzz controls. ignoreBroken = retractions and additions cut nothing;
+		// ignoreTaint = shot-local entries are kept; noRestart = propagation never restarts for nogoods added later.
+		if ("ignoreBroken".equals(UNSOUND_TRAIL_REUSE)) {
+			broken = new java.util.BitSet();
+		}
+		if (getDecisionLevel() != 0 || !RetractionDeps.TRACK) {
+			throw oops("Level-0 trail reuse outside decision level 0 or without dependency tracking");
+		}
+		int keep = 0;
+		while (keep < trailSize && isLevelZeroEntryKept(keep, broken)) {
+			keep++;
+		}
+		if (keep < trailSize) {
+			final int resumeAt = addsWhenAssigned[keep] == noGoodAdds || "noRestart".equals(UNSOUND_TRAIL_REUSE) ? propagatedWhenAssigned[keep] : 0;
+			for (int position = trailSize - 1; position >= keep; position--) {
+				final int atom = atomOf(trail[position]);
+				if (entryIsUpgrade[position]) {
+					values[atom] = translateTruth(MBT);
+					mbtCount++;
+					strongDecisionLevels[atom] = -1;
+					stampTrue[atom] = 0;
+					trueAntecedentAtZero[atom] = null;
+					depsTrue[atom] = null;
+				} else {
+					if (getTruth(atom) == MBT) {
+						mbtCount--;
+					}
+					values[atom] = 0;
+					strongDecisionLevels[atom] = -1;
+					impliedBy[atom] = null;
+					taintedAtLevelZero[atom] = false;
+					forgetLevelZeroDeps(atom);
+				}
+				trail[position] = 0;
+				informCallback(atom);
+			}
+			trailSize = keep;
+			nextPositionInTrail = Math.min(nextPositionInTrail, resumeAt);
+			newAssignmentsIterator = Math.min(newAssignmentsIterator, keep);
+		}
+		didChange = true;
+		return keep;
+	}
+
+	private boolean isLevelZeroEntryKept(int position, java.util.BitSet broken) {
+		final int atom = atomOf(trail[position]);
+		if (taintedAtLevelZero[atom] && !"ignoreTaint".equals(UNSOUND_TRAIL_REUSE) || RetractionDeps.isFactBroken(atom, broken)) {
+			return false;
+		}
+		final Antecedent antecedent = entryIsUpgrade[position] ? trueAntecedentAtZero[atom] : impliedBy[atom];
+		if (antecedent == null) {
+			return false;
+		}
+		if (broken.isEmpty()) {
+			return true;
+		}
+		if (antecedent instanceof ShallowAntecedent) {
+			final boolean truth = entryIsUpgrade[position] || getTruth(atom).toBoolean();
+			return !((ShallowAntecedent) antecedent).dependsOnBroken(atomToLiteral(atom, !truth), broken);
+		}
+		return !RetractionDeps.intersects(antecedent.retractionDeps(), broken);
+	}
 	private long nextStamp = 1;
 	private long[] stampFirst = new long[0];
 	private long[] stampTrue = new long[0];
@@ -569,21 +672,28 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 	}
 
 	/**
-	 * @return whether the given antecedent ({@code full} is its instantiation) makes a level-0 assignment of
-	 *         {@code atom} shot-local: it is a transient nogood, the closing step, or one of its other literals is
-	 *         itself tainted at level 0.
+	 * @return whether the given antecedent makes a level-0 assignment of {@code atom} shot-local: it is a transient
+	 *         nogood, the closing step, or one of its other literals is itself tainted at level 0. A shallow (binary)
+	 *         antecedent is not instantiated: this runs for every level-0 assignment, including every replay of an
+	 *         out-of-order one, and instantiation looks up dependency sets that are not needed here.
 	 */
-	private boolean restsOnTransientFull(int atom, Antecedent antecedent, Antecedent full) {
+	private boolean restsOnTransient(int atom, ThriceTruth value, Antecedent antecedent) {
+		if (antecedent == null) {
+			return false;
+		}
 		if (antecedent == CLOSING_INDICATOR_ANTECEDENT) {
 			return true;
 		}
-		if (full == null) {
-			return false;
+		if (antecedent instanceof ShallowAntecedent) {
+			final ShallowAntecedent shallow = (ShallowAntecedent) antecedent;
+			final int reasonAtom = atomOf(shallow.getReasonLiteral());
+			return reasonAtom != atom && taintedAtLevelZero[reasonAtom]
+					|| shallow.impliesFromTransient(atomToLiteral(atom, !value.toBoolean()));
 		}
-		if (full.fromTransient()) {
+		if (antecedent.fromTransient()) {
 			return true;
 		}
-		for (int literal : full.getReasonLiterals()) {
+		for (int literal : antecedent.getReasonLiterals()) {
 			int reasonAtom = atomOf(literal);
 			if (reasonAtom != atom && taintedAtLevelZero[reasonAtom]) {
 				return true;
@@ -756,8 +866,8 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			values[atom] = (getDecisionLevel() << 2) | translateTruth(value);
 			this.impliedBy[atom] = impliedBy;
 			if (getDecisionLevel() == 0) {
-				final Antecedent full = instantiateAtLevelZero(atom, value, impliedBy);
-				taintedAtLevelZero[atom] = restsOnTransientFull(atom, impliedBy, full);
+				taintedAtLevelZero[atom] = restsOnTransient(atom, value, impliedBy);
+				recordLevelZeroEntry(false);
 			} else {
 				taintedAtLevelZero[atom] = false;
 			}
@@ -805,8 +915,8 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			// Record strong decision level.
 			strongDecisionLevels[atom] = getDecisionLevel();
 			if (getDecisionLevel() == 0) {
-				final Antecedent full = instantiateAtLevelZero(atom, value, impliedBy);
-				if (restsOnTransientFull(atom, impliedBy, full)) {
+				recordLevelZeroEntry(true);
+				if (restsOnTransient(atom, value, impliedBy)) {
 					taintedAtLevelZero[atom] = true;
 				}
 				if (RetractionDeps.TRACK) {
@@ -984,6 +1094,9 @@ public class TrailAssignment implements WritableAssignment, Checkable {
 			depsFirst = Arrays.copyOf(depsFirst, newCapacity);
 			depsTrue = Arrays.copyOf(depsTrue, newCapacity);
 		}
+		propagatedWhenAssigned = Arrays.copyOf(propagatedWhenAssigned, newCapacity * 2);
+		addsWhenAssigned = Arrays.copyOf(addsWhenAssigned, newCapacity * 2);
+		entryIsUpgrade = Arrays.copyOf(entryIsUpgrade, newCapacity * 2);
 		trail = Arrays.copyOf(trail, newCapacity * 2);	// Trail has at most 2 assignments (MBT+TRUE) for each atom.
 	}
 

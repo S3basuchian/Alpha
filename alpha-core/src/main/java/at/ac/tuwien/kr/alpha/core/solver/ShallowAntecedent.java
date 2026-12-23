@@ -16,6 +16,22 @@ public interface ShallowAntecedent extends Antecedent {
 	 */
 	Antecedent instantiateAntecedent(int impliedLiteral);
 
+	/**
+	 * Whether {@link #instantiateAntecedent(int)} would yield an antecedent with {@link Antecedent#fromTransient()},
+	 * without building it (no dependency-set lookups; called for every decision-level-0 assignment).
+	 */
+	default boolean impliesFromTransient(int impliedLiteral) {
+		return instantiateAntecedent(impliedLiteral).fromTransient();
+	}
+
+	/** Whether the instantiated antecedent's own dependency set contains a broken condition (level-0 trail reuse). */
+	default boolean dependsOnBroken(int impliedLiteral, java.util.BitSet broken) {
+		return RetractionDeps.intersects(instantiateAntecedent(impliedLiteral).retractionDeps(), broken);
+	}
+
+	/** The single literal other than the implied one, i.e. the reason of the implication. */
+	int getReasonLiteral();
+
 	@Override
 	default int[] getReasonLiterals() {
 		throw oops("ShallowAntecedent must be instantiated first.");

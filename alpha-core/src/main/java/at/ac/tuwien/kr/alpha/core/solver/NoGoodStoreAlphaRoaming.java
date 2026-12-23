@@ -588,6 +588,10 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		if (conflictCause == null) {
 			counter.add(noGood);
 		}
+		// Last, so that an assignment made while adding this nogood counts the nogood as added later (trail reuse).
+		if (assignment instanceof TrailAssignment) {
+			((TrailAssignment) assignment).noGoodAdded();
+		}
 		return conflictCause;
 	}
 
@@ -1232,11 +1236,21 @@ public class NoGoodStoreAlphaRoaming implements NoGoodStore, BinaryNoGoodPropaga
 		}
 
 		@Override
-		public Antecedent instantiateAntecedent(int impliedLiteral) {
+		public boolean impliesFromTransient(int impliedLiteral) {
 			// Propagation passes the stored other-literal; a conflict passes its negation. Check both so the
 			// flag is correct in either case (worst case an over-approximation, which stays sound).
-			boolean fromTransient = !enumerationOtherLiterals.isEmpty() && (enumerationOtherLiterals.contains(impliedLiteral)
+			return !enumerationOtherLiterals.isEmpty() && (enumerationOtherLiterals.contains(impliedLiteral)
 					|| enumerationOtherLiterals.contains(negateLiteral(impliedLiteral)));
+		}
+
+		@Override
+		public int getReasonLiteral() {
+			return forLiteral;
+		}
+
+		@Override
+		public Antecedent instantiateAntecedent(int impliedLiteral) {
+			boolean fromTransient = impliesFromTransient(impliedLiteral);
 			java.util.BitSet deps = learnedOtherDeps.isEmpty() ? null
 					: RetractionDeps.union(learnedOtherDeps.get(impliedLiteral), learnedOtherDeps.get(negateLiteral(impliedLiteral)));
 			if (!structuralOtherDeps.isEmpty()) {

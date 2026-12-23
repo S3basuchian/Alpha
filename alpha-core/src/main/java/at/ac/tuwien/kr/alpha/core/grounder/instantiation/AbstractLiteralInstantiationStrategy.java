@@ -114,8 +114,8 @@ public abstract class AbstractLiteralInstantiationStrategy implements LiteralIns
 			}
 			// At this point, we know that the substitution works out.
 			// Now check whether the resulting Atom has an acceptable AssignmentStatus.
-			atomForCurrentInstance = Atoms.newBasicAtom(atomToSubstitute.getPredicate(), atomToSubstitute.getTerms())
-					.substitute(currentInstanceSubstitution);
+			// (Unification succeeded, so substituting into the atom would give exactly the instance's terms.)
+			atomForCurrentInstance = Atoms.newBasicAtom(atomToSubstitute.getPredicate(), instance.terms);
 			AssignmentStatus assignmentStatus = this.getAssignmentStatusForAtom(atomForCurrentInstance);
 			if (!this.assignmentStatusAccepted(assignmentStatus)) {
 				// Atom has an assignment status deemed unacceptable by this instantiation strategy.

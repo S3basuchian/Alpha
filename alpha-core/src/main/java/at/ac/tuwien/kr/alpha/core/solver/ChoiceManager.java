@@ -223,12 +223,17 @@ public class ChoiceManager implements Checkable {
 	 * re-register the choice-point change callbacks wiped by {@link WritableAssignment#clear()}.
 	 */
 	public void reset() {
+		resetKeepingAssignment();
+		choicePointInfluenceManager.resetForNewShot();
+	}
+
+	/** As {@link #reset()}, but part of the level-0 assignment survived, so callbacks and active choice points are intact. */
+	void resetKeepingAssignment() {
 		choiceStack.clear();
 		choices = 0;
 		backtracks = 0;
 		backtracksWithinBackjumps = 0;
 		backjumps = 0;
-		choicePointInfluenceManager.resetForNewShot();
 	}
 
 	private void addHeadsToBodies(Map<Integer, Set<Integer>> headsToBodies) {

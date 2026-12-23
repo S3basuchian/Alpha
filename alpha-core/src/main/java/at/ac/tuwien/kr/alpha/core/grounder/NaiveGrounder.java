@@ -587,8 +587,6 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 			if (knownNonGroundRules.put(rule.getRuleId(), rule) != null) {
 				continue; // already known, skip
 			}
-			// Only rules added after bootstrap carry a provenance bit; retracting a base rule drops all learned nogoods.
-			provenanceRuleIds.add(rule.getRuleId());
 			// A new defining rule can make a previously unique-headed predicate non-unique (or, rarely, the
 			// reverse); force a recompute of the support-nogood-eligible set before the next grounding.
 			uniqueHeadSetDirty = true;
@@ -767,8 +765,138 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 		rulesUsingPredicateWorkingMemory.get(workingMemory).add(new FirstBindingAtom(nonGroundRule, literal));
 	}
 
+	/**
+	 * Session mode: the atoms of one predicate that have occurred in an answer set so far, in the order of the answer
+	 * set. Kept across answer sets and shots, so that only atoms never seen before have to be sorted.
+	 */
+	private static final class SortedAtoms {
+		private int[] ids = new int[0];
+		private Atom[] atoms = new Atom[0];
+		private final List<Integer> unseen = new ArrayList<>();
+		private int trueCount;
+
+		void mergeUnseen(AtomStore atomStore) {
+			if (unseen.isEmpty()) {
+				return;
+			}
+			unseen.sort((x, y) -> atomStore.get(x).compareTo(atomStore.get(y)));
+			final int n = atoms.length + unseen.size();
+			final int[] mergedIds = new int[n];
+			final Atom[] mergedAtoms = new Atom[n];
+			int old = atoms.length - 1;
+			int fresh = unseen.size() - 1;
+			for (int k = n - 1; k >= 0; k--) {
+				final Atom freshAtom = fresh >= 0 ? atomStore.get(unseen.get(fresh)) : null;
+				if (freshAtom == null || old >= 0 && atoms[old].compareTo(freshAtom) > 0) {
+					mergedIds[k] = ids[old];
+					mergedAtoms[k] = atoms[old--];
+				} else {
+					mergedIds[k] = unseen.get(fresh--);
+					mergedAtoms[k] = freshAtom;
+				}
+			}
+			ids = mergedIds;
+			atoms = mergedAtoms;
+			unseen.clear();
+		}
+	}
+
+	/** A sorted view good for one thing: {@link TreeSet#addAll} builds its tree from it in linear time, without comparisons. */
+	private static final class SortedRun extends java.util.AbstractSet<Atom> implements SortedSet<Atom> {
+		private final List<Atom> atoms;
+
+		SortedRun(List<Atom> atoms) {
+			this.atoms = atoms;
+		}
+
+		@Override
+		public java.util.Iterator<Atom> iterator() {
+			return atoms.iterator();
+		}
+
+		@Override
+		public int size() {
+			return atoms.size();
+		}
+
+		@Override
+		public java.util.Comparator<? super Atom> comparator() {
+			return null;
+		}
+
+		@Override
+		public Atom first() {
+			return atoms.get(0);
+		}
+
+		@Override
+		public Atom last() {
+			return atoms.get(atoms.size() - 1);
+		}
+
+		@Override
+		public SortedSet<Atom> subSet(Atom from, Atom to) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public SortedSet<Atom> headSet(Atom to) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public SortedSet<Atom> tailSet(Atom from) {
+			throw new UnsupportedOperationException();
+		}
+	}
+
+	private static final boolean INCREMENTAL_ANSWER_SETS = !"false".equals(System.getProperty("alpha.session.incrementalAnswerSets"));
+	private final Map<Predicate, SortedAtoms> sortedAtomsByPredicate = new LinkedHashMap<>();
+	/** Per atom id: already in {@link #sortedAtomsByPredicate}, or known to never be part of an answer set. */
+	private final java.util.BitSet seenInAnswerSets = new java.util.BitSet();
+
+	private AnswerSet sessionAnswerSet(Iterable<Integer> trueAtoms) {
+		final java.util.BitSet isTrue = new java.util.BitSet();
+		for (int trueAtom : trueAtoms) {
+			isTrue.set(trueAtom);
+			if (seenInAnswerSets.get(trueAtom)) {
+				continue;
+			}
+			seenInAnswerSets.set(trueAtom);
+			final Predicate predicate = atomStore.get(trueAtom).getPredicate();
+			// A session keeps one filter for the lifetime of its grounder.
+			if (!predicate.isInternal() && filter.test(predicate)) {
+				sortedAtomsByPredicate.computeIfAbsent(predicate, k -> new SortedAtoms()).unseen.add(trueAtom);
+			}
+		}
+		final Map<Predicate, SortedSet<Atom>> predicateInstances = new LinkedHashMap<>();
+		final SortedSet<Predicate> knownPredicates = new TreeSet<>();
+		for (Map.Entry<Predicate, SortedAtoms> entry : sortedAtomsByPredicate.entrySet()) {
+			final SortedAtoms sorted = entry.getValue();
+			sorted.mergeUnseen(atomStore);
+			final List<Atom> instances = new ArrayList<>(sorted.trueCount);
+			for (int k = 0; k < sorted.ids.length; k++) {
+				if (isTrue.get(sorted.ids[k])) {
+					instances.add(sorted.atoms[k]);
+				}
+			}
+			sorted.trueCount = instances.size();
+			if (instances.isEmpty()) {
+				continue;
+			}
+			final TreeSet<Atom> instanceSet = new TreeSet<>();
+			instanceSet.addAll(new SortedRun(instances));
+			knownPredicates.add(entry.getKey());
+			predicateInstances.put(entry.getKey(), instanceSet);
+		}
+		return knownPredicates.isEmpty() ? AnswerSets.EMPTY_SET : AnswerSets.newAnswerSet(knownPredicates, predicateInstances);
+	}
+
 	@Override
 	public AnswerSet assignmentToAnswerSet(Iterable<Integer> trueAtoms) {
+		if (sessionMode && INCREMENTAL_ANSWER_SETS) {
+			return sessionAnswerSet(trueAtoms);
+		}
 		Map<Predicate, SortedSet<Atom>> predicateInstances = new LinkedHashMap<>();
 		SortedSet<Predicate> knownPredicates = new TreeSet<>();
 
@@ -1000,16 +1128,11 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 				// including ids it shares with other sources through registry deduplication.
 				Set<Integer> ids = ruleIdToNoGoodIds.computeIfAbsent(nonGroundRule.getRuleId(), k -> new LinkedHashSet<>());
 				java.util.BitSet ruleDeps = ruleDeps(nonGroundRule);
-				boolean untracked = !provenanceRuleIds.contains(nonGroundRule.getRuleId());
 				for (NoGood ng : generatedNoGoods) {
 					if (ruleDeps != null) {
 						ng.setRetractionDeps(at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.union(ng.getRetractionDeps(), ruleDeps));
 					}
-					int id = registry.registerOne(ng, newNoGoods);
-					ids.add(id);
-					if (untracked) {
-						untrackedNoGoodIds.set(id);
-					}
+					ids.add(registry.registerOne(ng, newNoGoods));
 				}
 			} else {
 				registry.register(generatedNoGoods, newNoGoods);
@@ -1021,46 +1144,13 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	private final Map<Integer, java.util.BitSet> ruleDepsById = new HashMap<>();
 
 	/**
-	 * Ids of the rules that carry a provenance bit: those added by {@link #extendWithRules}, never the bootstrap
-	 * program's. A session that never adds rules (e.g. a program rebuilt every shot) so pays nothing for provenance.
-	 * Retracting an untracked rule must drop every learned nogood (see {@link #allRulesTracked}).
+	 * Whether a selective (bit-based) learned-nogood drop is sound when these rules are retracted. Every rule, from the
+	 * bootstrap program or added later, carries a provenance bit in the tracking retention modes, so this only depends
+	 * on the mode. Deliberately ignores the noRuleBits control: under it the drop stays selective, without the bits
+	 * (UNSOUND).
 	 */
-	private final Set<Integer> provenanceRuleIds = new HashSet<>();
-
-	/**
-	 * Ids of the nogoods some untracked (bootstrap-program) rule produced. Such a nogood carries no rule bit even when
-	 * a tracked rule also produces it (registry deduplication keeps the first copy), so what is learned through it is
-	 * unmarked: once the untracked rule is gone and the nogood lives on through a tracked twin, retracting the twin
-	 * must drop every learned nogood too (see {@link #producedUntrackedNoGood}).
-	 */
-	private final java.util.BitSet untrackedNoGoodIds = new java.util.BitSet();
-
-	/** Whether one of these nogood ids was ever produced by an untracked rule (see {@link #untrackedNoGoodIds}). */
-	public boolean producedUntrackedNoGood(java.util.Collection<Integer> noGoodIds) {
-		// alpha.test.unsoundRuleRetract=ignoreUntrackedTwins: UNSOUND fuzz control.
-		if ("ignoreUntrackedTwins".equals(System.getProperty("alpha.test.unsoundRuleRetract"))) {
-			return false;
-		}
-		for (int id : noGoodIds) {
-			if (untrackedNoGoodIds.get(id)) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/** Whether every given rule carries a provenance bit, i.e. a selective (bit-based) learned-nogood drop is sound. */
 	public boolean allRulesTracked(java.util.Collection<CompiledRule> rules) {
-		// Deliberately ignores the noRuleBits control: under it the drop stays selective, without the bits (UNSOUND).
-		if (!at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK) {
-			return false;
-		}
-		for (CompiledRule rule : rules) {
-			if (!provenanceRuleIds.contains(rule.getRuleId())) {
-				return false;
-			}
-		}
-		return true;
+		return at.ac.tuwien.kr.alpha.core.solver.RetractionDeps.TRACK;
 	}
 
 	private static boolean ruleDeps0Disabled() {
@@ -1073,7 +1163,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	 * rule retraction drops every learned nogood). alpha.test.unsoundRuleRetract=noRuleBits: UNSOUND fuzz control.
 	 */
 	private java.util.BitSet ruleDeps(CompiledRule rule) {
-		if (ruleDeps0Disabled() || !provenanceRuleIds.contains(rule.getRuleId())) {
+		if (ruleDeps0Disabled()) {
 			return null;
 		}
 		return ruleDepsById.computeIfAbsent(rule.getRuleId(), id -> {

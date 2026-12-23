@@ -500,6 +500,7 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 
 	/** EXPERIMENT (constraint retraction): remove a retracted constraint's structural nogoods from the live store. */
 	public void removeStructuralNoGoods(Collection<NoGood> noGoods) {
+		structuralNoGoodsRemoved = true;
 		deferredNoGoods.values().removeIf(noGoods::contains);
 		store.removeStaticNoGoods(noGoods);
 	}
@@ -571,7 +572,22 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		statCleanLearned = 0;
 		store.purgeTransientNoGoods();
 		enumerationUsed = false;
+		// Level-0 trail reuse: keep the part of the level-0 trail that the next shot would re-derive anyway. Not after
+		// an exhausted search (a level-0 conflict may have left propagation or ingestion incomplete), not when a rule is
+		// retracted, and not when learned nogoods are dropped without looking at their dependencies.
+		final boolean reuseTrail = TRAIL_REUSE && RetractionDeps.TRACK && !RetractionDeps.UNSOUND_KEEP_ALL && !structuralNoGoodsRemoved
+				&& assignment instanceof TrailAssignment && searchState.hasBeenInitialized && !searchState.isSearchSpaceCompletelyExplored
+				&& deferredNoGoods.isEmpty() && (!dropAllLearned || retractedUnitAtoms != null);
+		structuralNoGoodsRemoved = false;
+		if (reuseTrail) {
+			final int before = ((TrailAssignment) assignment).getTrailSize();
+			final int kept = ((TrailAssignment) assignment).keepLevelZeroPrefix(retractedUnitAtoms == null ? new java.util.BitSet() : retractedUnitAtoms);
+			if (TRAIL_REUSE_LOG) {
+				System.err.println("TRAIL kept " + kept + " of " + before);
+			}
+		} else {
 		assignment.clear();   // T ← ∅ : every ordinary watch is trivially valid after a full clear
+		}
 		if (dropAllLearned) {
 			if (RetractionDeps.TRACK && retractedUnitAtoms != null) {
 				// alpha.test.unsound=keepall is deliberately UNSOUND (drops nothing); it checks that the fuzzer sees errors.
@@ -596,7 +612,11 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		if (KeepFilter.ON) {
 			store.keepFilter(); // TEMP
 		}
-		choiceManager.reset();
+		if (reuseTrail) {
+			choiceManager.resetKeepingAssignment();
+		} else {
+			choiceManager.reset();
+		}
 		for (NoGood conflictingUnit : store.reassertUnits(survivingUnits)) {
 			deferNoGood(grounder.register(conflictingUnit), conflictingUnit);
 		}
@@ -613,6 +633,11 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		searchState.isSearchSpaceCompletelyExplored = false;
 		searchState.afterAllAtomsAssigned = false;
 	}
+
+	/** Level-0 trail reuse across shots; -Dalpha.session.trailReuse=false clears the whole trail instead. */
+	private static final boolean TRAIL_REUSE = !"false".equals(System.getProperty("alpha.session.trailReuse"));
+	private static final boolean TRAIL_REUSE_LOG = Boolean.getBoolean("alpha.debug.trailReuseLog");
+	private boolean structuralNoGoodsRemoved;
 
 	// DIAGNOSIS: per-shot counts of nogoods by origin.
 	private int statJustification;

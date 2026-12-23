@@ -64,14 +64,16 @@ public class Unification {
 	}
 
 	private static Unifier unifyAtoms(Atom left, Atom right, boolean keepLeftAsIs) {
-		Set<VariableTerm> leftOccurringVariables = left.getOccurringVariables();
-		Set<VariableTerm> rightOccurringVaribles = right.getOccurringVariables();
-		boolean leftSmaller = leftOccurringVariables.size() < rightOccurringVaribles.size();
-		Set<VariableTerm> smallerSet = leftSmaller ? leftOccurringVariables : rightOccurringVaribles;
-		Set<VariableTerm> largerSet = leftSmaller ? rightOccurringVaribles : leftOccurringVariables;
-		for (VariableTerm variableTerm : smallerSet) {
-			if (largerSet.contains(variableTerm)) {
-				throw oops("Left and right atom share variables.");
+		if (!left.isGround() && !right.isGround()) {
+			Set<VariableTerm> leftOccurringVariables = left.getOccurringVariables();
+			Set<VariableTerm> rightOccurringVaribles = right.getOccurringVariables();
+			boolean leftSmaller = leftOccurringVariables.size() < rightOccurringVaribles.size();
+			Set<VariableTerm> smallerSet = leftSmaller ? leftOccurringVariables : rightOccurringVaribles;
+			Set<VariableTerm> largerSet = leftSmaller ? rightOccurringVaribles : leftOccurringVariables;
+			for (VariableTerm variableTerm : smallerSet) {
+				if (largerSet.contains(variableTerm)) {
+					throw oops("Left and right atom share variables.");
+				}
 			}
 		}
 		Unifier mgu = new Unifier();

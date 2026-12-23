@@ -62,6 +62,8 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 	}
 
 	private final Map<Integer, NoGood> cumulativeNoGoods = new LinkedHashMap<>();
+	/** The unit nogoods among {@link #cumulativeNoGoods}, in the same order. */
+	private final Map<Integer, NoGood> cumulativeUnits = new LinkedHashMap<>();
 	private final Map<Integer, Integer> cumulativeChoiceOn = new LinkedHashMap<>();
 	private final Map<Integer, Integer> cumulativeChoiceOff = new LinkedHashMap<>();
 	private final Map<Integer, Set<Integer>> cumulativeHeadsToBodies = new LinkedHashMap<>();
@@ -122,7 +124,10 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 				retractedUnitAtomsComplete = false;
 			}
 		}
-		cumulativeNoGoods.keySet().removeAll(retractedUnitNoGoodIds);
+		for (Integer id : retractedUnitNoGoodIds) {
+			cumulativeNoGoods.remove(id);
+			cumulativeUnits.remove(id);
+		}
 		delegate.forgetNoGoods(retractedUnitNoGoodIds);
 	}
 
@@ -143,6 +148,7 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 		List<NoGood> removed = new java.util.ArrayList<>();
 		for (Integer id : ids) {
 			NoGood ng = cumulativeNoGoods.remove(id);
+			cumulativeUnits.remove(id);
 			if (ng != null) {
 				removed.add(ng);
 			}
@@ -157,13 +163,7 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 	 * the state after {@link #gcRetractedState} has dropped the retracted facts' units.
 	 */
 	List<NoGood> survivingUnitNoGoods() {
-		List<NoGood> units = new java.util.ArrayList<>();
-		for (NoGood n : cumulativeNoGoods.values()) {
-			if (n.size() == 1) {
-				units.add(n);
-			}
-		}
-		return units;
+		return new java.util.ArrayList<>(cumulativeUnits.values());
 	}
 
 	@Override
@@ -174,7 +174,12 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 		Map<Integer, Set<Integer>> freshHeadsToBodies = delegate.getHeadsToBodies();
 
 		// Always accumulate into cumulative.
-		cumulativeNoGoods.putAll(freshNoGoods);
+		for (Map.Entry<Integer, NoGood> fresh : freshNoGoods.entrySet()) {
+			cumulativeNoGoods.put(fresh.getKey(), fresh.getValue());
+			if (fresh.getValue().size() == 1) {
+				cumulativeUnits.put(fresh.getKey(), fresh.getValue());
+			}
+		}
 		cumulativeChoiceOn.putAll(freshChoices.getLeft());
 		cumulativeChoiceOff.putAll(freshChoices.getRight());
 		mergeHeadsToBodies(cumulativeHeadsToBodies, freshHeadsToBodies);

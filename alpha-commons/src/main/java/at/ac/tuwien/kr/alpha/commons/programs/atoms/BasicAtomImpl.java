@@ -27,10 +27,10 @@
  */
 package at.ac.tuwien.kr.alpha.commons.programs.atoms;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
 
 import at.ac.tuwien.kr.alpha.api.grounder.Substitution;
 import at.ac.tuwien.kr.alpha.api.programs.Predicate;
@@ -101,9 +101,12 @@ class BasicAtomImpl extends AbstractAtom implements BasicAtom {
 
 	@Override
 	public BasicAtomImpl substitute(Substitution substitution) {
-		return new BasicAtomImpl(predicate, terms.stream()
-				.map(t -> t.substitute(substitution))
-				.collect(Collectors.toList()));
+		// Plain loop: this is the innermost operation of grounding.
+		final List<Term> substituted = new ArrayList<>(terms.size());
+		for (int i = 0; i < terms.size(); i++) {
+			substituted.add(terms.get(i).substitute(substitution));
+		}
+		return new BasicAtomImpl(predicate, substituted);
 	}
 
 	@Override

@@ -84,6 +84,8 @@ public final class RetentionFuzz {
 		int n;
 	}
 
+	/** -Dfuzz.partial=true: abandon the search after a random small number of answer sets. */
+	private static final boolean PARTIAL = Boolean.getBoolean("fuzz.partial");
 	static final boolean CONSTRAINTS = Boolean.getBoolean("fuzz.constraints");
 	static final boolean HEAD_FACTS = Boolean.getBoolean("fuzz.headFacts");
 	static final boolean HEAD_RULES = Boolean.getBoolean("fuzz.headRules");
@@ -341,7 +343,17 @@ public final class RetentionFuzz {
 					}
 				}
 				if (!enumerate) {
-					Optional<AnswerSet> live = session.solve().findFirst();
+					// fuzz.partial: consume a few answer sets and abandon the search, so that values resting on enumeration
+					// nogoods are on the level-0 trail at the next shot boundary. All of them must be distinct answer sets.
+					int consume = PARTIAL ? 1 + rnd.nextInt(8) : 1;
+					if (PARTIAL) {
+						trace.set(trace.size() - 1, "SOLVE " + consume);
+					}
+					List<AnswerSet> several = session.solve().limit(consume).collect(Collectors.toList());
+					Optional<AnswerSet> live = several.isEmpty() ? Optional.empty() : Optional.of(several.get(several.size() - 1));
+					if (several.stream().map(RetentionFuzz::canon).distinct().count() != several.size()) {
+						problem = "duplicate answer sets";
+					}
 					AlphaSession f = alpha.newSession();
 					f.add(program);
 					Optional<AnswerSet> fresh = f.solve().findFirst();

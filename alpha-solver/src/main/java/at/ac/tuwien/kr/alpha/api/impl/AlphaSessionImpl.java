@@ -121,7 +121,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 
 	/** Rule retraction: condition bits of the compiled rules retracted for the next shot (see NaiveGrounder#ruleDeps). */
 	private final java.util.BitSet pendingRuleBits = new java.util.BitSet();
-	/** A rule without a provenance bit (from the bootstrap program) is retracted this shot: drop every learned nogood. */
+	/** A rule is retracted this shot in a mode that tracks no rule bits: drop every learned nogood. */
 	private boolean untrackedRuleRetracted;
 
 	/** Rule retraction happened this shot: the boundary drops the learned nogoods depending on a retracted rule. */
@@ -275,16 +275,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 		}
 		// Learned nogoods derived through one of these rules' nogoods carry its bit and are dropped (tracking modes).
 		pendingRuleBits.or(grounder.ruleBits(rules));
-		// A bootstrap-program rule carries no provenance bit: what was learned through it is unmarked, so drop all.
+		// Without rule bits (non-tracking modes) what was learned through these rules is unmarked, so drop all.
 		if (!grounder.allRulesTracked(rules)) {
 			untrackedRuleRetracted = true;
 		}
 		Set<Integer> ids = grounder.retractRules(rules);
-		// A nogood these rules share with an untracked rule (deduplicated into its bit-less copy) leaves unmarked
-		// learned nogoods behind: drop all. Conservative: checks every id of these rules, removed or not.
-		if (grounder.producedUntrackedNoGood(ids)) {
-			untrackedRuleRetracted = true;
-		}
 		List<at.ac.tuwien.kr.alpha.core.common.NoGood> removedNoGoods = sessionGrounder.gcRetractedConstraintNoGoods(ids);
 		// Whatever was learned through a removed nogood carries that nogood's own set. That set holds the bit of the
 		// rule that produced it FIRST, which need not be one of the rules retracted now: an equal nogood of a second
@@ -768,7 +763,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 	private final Set<at.ac.tuwien.kr.alpha.api.programs.Predicate> retractedFactPredicates = new HashSet<>();
 
 	/**
-	 * Closed-world retention with a foundedness cone (-Dalpha.session.foundednessCone=true): a foundedness nogood for
+	 * Closed-world retention with a foundedness cone (default; -Dalpha.session.foundednessCone=false for the global condition): a foundedness nogood for
 	 * an atom over p is a statement about the ground rules with heads in the dependency cone of p (p and, transitively,
 	 * every predicate in a positive or negative body of a rule with its head in the cone) and about the facts over cone
 	 * predicates. Nothing outside the cone can give or take support from p's atoms, so the nogood stays valid until a
@@ -777,7 +772,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 	 * the cone). Rule retraction only removes support. The cone replaces the global {@link #supportPredicates}.
 	 * The edge set only grows (a retracted rule's edges stay): an over-approximation, so still sound.
 	 */
-	static final boolean FOUNDEDNESS_CONE = Boolean.getBoolean("alpha.session.foundednessCone");
+	static final boolean FOUNDEDNESS_CONE = !"false".equals(System.getProperty("alpha.session.foundednessCone"));
 
 	/** Head predicate -> predicates in positive and negative bodies of its head-bearing rules. Never shrinks. */
 	private final java.util.Map<at.ac.tuwien.kr.alpha.api.programs.Predicate, Set<at.ac.tuwien.kr.alpha.api.programs.Predicate>> dependencyEdges = new java.util.HashMap<>();
