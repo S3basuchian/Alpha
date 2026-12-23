@@ -25,6 +25,10 @@ import time
 import clingo
 
 
+# Only the selected elements are read from a model: looping over all atoms would be charged to clingo.
+SHOW_SELECTED = "\n#show sel/1.\n"
+
+
 def constraint(e):
     return f":- p({e},{e},{e},{e},{e},{e}).\n"
 
@@ -35,7 +39,7 @@ def enumerate_upto(ctl, max_as):
     seen = set()
 
     def on_model(m):
-        for s in m.symbols(atoms=True):
+        for s in m.symbols(shown=True):
             if s.name == "sel" and len(s.arguments) == 1:
                 e = str(s.arguments[0])
                 if e not in seen:
@@ -48,7 +52,7 @@ def enumerate_upto(ctl, max_as):
 
 
 def main():
-    encoding = open(sys.argv[1]).read()
+    encoding = open(sys.argv[1]).read() + SHOW_SELECTED
     dom = open(sys.argv[2]).read()
     shots = int(sys.argv[3])
     max_as = int(sys.argv[4])
