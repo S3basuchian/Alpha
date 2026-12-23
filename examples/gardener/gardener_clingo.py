@@ -27,6 +27,11 @@ UNCOUPLED = os.environ.get("GARDENER_UNCOUPLED", "") == "1"
 DEEPEN_EVERY = int(os.environ.get("GARDENER_DEEPEN_EVERY", "0"))  # every N shots the horizon grows by 1
 
 
+# Only the plan is read from a model: looping over all W^2 cell atoms would be charged to clingo.
+# Not part of window_rules, which also generates the DLV2 programs.
+SHOW_PLAN = "\n#show move/2.\n"
+
+
 def window_rules(w, h, nf, anchors_external):
     r = []
     r.append("dir(1..4).")
@@ -67,7 +72,7 @@ def window_rules(w, h, nf, anchors_external):
 
 def extract_plan(model, h):
     plan = {}
-    for sym in model.symbols(atoms=True):
+    for sym in model.symbols(shown=True):
         if sym.name == "move" and len(sym.arguments) == 2:
             plan[sym.arguments[0].number] = sym.arguments[1].number
     return plan
@@ -140,7 +145,7 @@ def main():
     if mode == "mss":
         t0 = time.time()
         ctl = clingo.Control(["1"])
-        ctl.add("base", [], window_rules(w, h, nf, anchors_external=True) + "\n" + wall_facts)
+        ctl.add("base", [], window_rules(w, h, nf, anchors_external=True) + SHOW_PLAN + wall_facts)
         ctl.ground([("base", [])])
         ground_time = time.time() - t0
         print(f"  one-time MSS grounding: {ground_time:.2f}s")
@@ -157,7 +162,7 @@ def main():
             ctl = clingo.Control(["1"])
             anchors = [f"gardRoot({gard[0]},{gard[1]})."]
             anchors += [f"frogRoot({i+1},{c},{r})." for i, (c, r) in enumerate(frogs)]
-            ctl.add("base", [], window_rules(w, h, nf, anchors_external=False) + "\n" + wall_facts + "\n".join(anchors))
+            ctl.add("base", [], window_rules(w, h, nf, anchors_external=False) + SHOW_PLAN + wall_facts + "\n".join(anchors))
             ctl.ground([("base", [])])
         else:
             for sym in prev_ext:

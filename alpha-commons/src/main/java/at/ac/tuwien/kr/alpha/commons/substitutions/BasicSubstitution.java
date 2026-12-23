@@ -36,9 +36,9 @@ import at.ac.tuwien.kr.alpha.api.programs.terms.Term;
 import at.ac.tuwien.kr.alpha.api.programs.terms.VariableTerm;
 import at.ac.tuwien.kr.alpha.commons.util.Util;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -51,21 +51,43 @@ public class BasicSubstitution implements at.ac.tuwien.kr.alpha.api.grounder.Sub
 		}
 	};
 
-	protected TreeMap<VariableTerm, Term> substitution;
+	private static final int INITIAL_CAPACITY = 4;
 
-	private BasicSubstitution(TreeMap<VariableTerm, Term> substitution) {
-		if (substitution == null) {
-			throw Util.oops("Substitution is null.");
-		}
-		this.substitution = substitution;
-	}
+	/**
+	 * The mapped variables, sorted, and the term of each. Rules have few variables and grounding copies substitutions
+	 * all the time, so small arrays are much faster than a map. Variables are interned, hence compared by identity.
+	 */
+	private VariableTerm[] variables;
+	private Term[] terms;
+	private int size;
 
 	public BasicSubstitution() {
-		this(new TreeMap<>());
+		this.variables = new VariableTerm[INITIAL_CAPACITY];
+		this.terms = new Term[INITIAL_CAPACITY];
 	}
 
 	public BasicSubstitution(Substitution clone) {
-		this(new TreeMap<>(clone.getSubstitution()));
+		if (clone instanceof BasicSubstitution && !(clone instanceof Unifier)) {
+			BasicSubstitution other = (BasicSubstitution) clone;
+			// Substitutions are mostly copied in order to add one or two variables.
+			this.variables = Arrays.copyOf(other.variables, other.size + 2);
+			this.terms = Arrays.copyOf(other.terms, other.size + 2);
+			this.size = other.size;
+			return;
+		}
+		TreeMap<VariableTerm, Term> map = clone.getSubstitution();
+		this.variables = map.keySet().toArray(new VariableTerm[0]);
+		this.terms = map.values().toArray(new Term[0]);
+		this.size = map.size();
+	}
+
+	private int indexOf(VariableTerm variable) {
+		for (int i = 0; i < size; i++) {
+			if (variables[i] == variable) {
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	public static Substitution specializeSubstitution(Literal literal, Instance instance, Substitution substitution) {
@@ -171,7 +193,8 @@ public class BasicSubstitution implements at.ac.tuwien.kr.alpha.api.grounder.Sub
 	 */
 	@Override
 	public Term eval(VariableTerm variableTerm) {
-		return this.substitution.get(variableTerm);
+		int index = indexOf(variableTerm);
+		return index == -1 ? null : terms[index];
 	}
 
 	@Override
@@ -179,25 +202,38 @@ public class BasicSubstitution implements at.ac.tuwien.kr.alpha.api.grounder.Sub
 		if (!groundTerm.isGround()) {
 			throw Util.oops("Right-hand term is not ground.");
 		}
-		Term alreadyAssigned = substitution.get(variableTerm);
-		if (alreadyAssigned != null && alreadyAssigned != groundTerm) {
-			throw Util.oops("Variable is already assigned to another term.");
+		int index = indexOf(variableTerm);
+		if (index != -1) {
+			if (terms[index] != groundTerm) {
+				throw Util.oops("Variable is already assigned to another term.");
+			}
+			return terms[index];
 		}
-		// Note: We're destroying type information here.
-		return substitution.put(variableTerm, groundTerm);
+		if (size == variables.length) {
+			variables = Arrays.copyOf(variables, size + INITIAL_CAPACITY);
+			terms = Arrays.copyOf(terms, size + INITIAL_CAPACITY);
+		}
+		int position = size++;
+		for (; position > 0 && variables[position - 1].compareTo(variableTerm) > 0; position--) {
+			variables[position] = variables[position - 1];
+			terms[position] = terms[position - 1];
+		}
+		variables[position] = variableTerm;
+		terms[position] = groundTerm;
+		return null;
 	}
 
 	public boolean isEmpty() {
-		return substitution.isEmpty();
+		return size == 0;
 	}
 
 	@Override
 	public boolean isVariableSet(VariableTerm variable) {
-		return substitution.containsKey(variable);
+		return indexOf(variable) != -1;
 	}
 
 	public Set<VariableTerm> getMappedVariables() {
-		return substitution.keySet();
+		return getSubstitution().keySet();
 	}
 
 	/**
@@ -209,7 +245,7 @@ public class BasicSubstitution implements at.ac.tuwien.kr.alpha.api.grounder.Sub
 	public String toString() {
 		final StringBuilder ret = new StringBuilder("{");
 		boolean isFirst = true;
-		for (Map.Entry<VariableTerm, Term> e : substitution.entrySet()) {
+		for (Map.Entry<VariableTerm, Term> e : getSubstitution().entrySet()) {
 			if (isFirst) {
 				isFirst = false;
 			} else {
@@ -232,18 +268,27 @@ public class BasicSubstitution implements at.ac.tuwien.kr.alpha.api.grounder.Sub
 
 		BasicSubstitution that = (BasicSubstitution) o;
 
-		return Objects.equals(substitution, that.substitution);
+		return Arrays.equals(variables, 0, size, that.variables, 0, that.size) && Arrays.equals(terms, 0, size, that.terms, 0, that.size);
 	}
 
 	@Override
 	public int hashCode() {
-		return substitution != null ? substitution.hashCode() : 0;
+		int result = 0;
+		for (int i = 0; i < size; i++) {
+			result += variables[i].hashCode() ^ terms[i].hashCode();
+		}
+		return result;
 	}
 
-	
+	/**
+	 * @return the mapping as a new sorted map; changing it does not change this substitution.
+	 */
 	@Override
 	public TreeMap<VariableTerm, Term> getSubstitution() {
-		return this.substitution;
+		TreeMap<VariableTerm, Term> map = new TreeMap<>();
+		for (int i = 0; i < size; i++) {
+			map.put(variables[i], terms[i]);
+		}
+		return map;
 	}
-	
 }

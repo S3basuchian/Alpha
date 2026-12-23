@@ -423,6 +423,34 @@ public class AlphaSessionImplTest {
 		assertEquals(AnswerSetsParser.parse("{ p(1) }"), collect(session));
 	}
 
+	/**
+	 * Retracting a part of an interval fact that was added after the last solve must not be lost.
+	 */
+	@Test
+	public void partOfNotYetSolvedIntervalFactCanBeRetracted() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("p(1). q(X) :- p(X).");
+		assertEquals(AnswerSetsParser.parse("{ p(1), q(1) }"), collect(session));
+		session.add("p(3..5).");
+		session.removeFacts("p(4).");
+		assertEquals(AnswerSetsParser.parse("{ p(1), p(3), p(5), q(1), q(3), q(5) }"), collect(session));
+	}
+
+	/**
+	 * The program without retracted facts is computed when it is read; a fact that was added again must be in it.
+	 */
+	@Test
+	public void retractedFactsLeaveTheProgramUnlessAddedAgain() {
+		AlphaSession session = new AlphaImpl().newSession();
+		session.add("p(1..3). r(1).");
+		collect(session);
+		session.removeFacts("p(2). r(1).");
+		collect(session);
+		session.add("r(1).");
+		assertEquals(AnswerSetsParser.parse("{ p(1), p(3), r(1) }"), collect(session));
+		assertEquals(AnswerSetsParser.parse("{ p(1), p(3), r(1) }"), new AlphaImpl().solve(session.getProgram()).collect(Collectors.toSet()));
+	}
+
 	// --- between-shot rule addition --------------------------------------
 
 	/**

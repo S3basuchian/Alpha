@@ -762,7 +762,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 		}
 		IndexedInstanceStorage workingMemory = this.workingMemory.get(literal.getPredicate(), true);
 		rulesUsingPredicateWorkingMemory.putIfAbsent(workingMemory, new ArrayList<>());
-		rulesUsingPredicateWorkingMemory.get(workingMemory).add(new FirstBindingAtom(nonGroundRule, literal));
+		rulesUsingPredicateWorkingMemory.get(workingMemory).add(new FirstBindingAtom(nonGroundRule, literal, this.workingMemory));
 	}
 
 	/**
@@ -1053,6 +1053,14 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 				// Use the recently added instances from the modified working memory to construct an initial substitution
 				CompiledRule nonGroundRule = firstBindingAtom.rule;
 
+				// Without tolerance for unassigned atoms, a join over an empty relation yields nothing.
+				boolean isStrict = heuristicsConfiguration.getTolerance(nonGroundRule.isConstraint()) == 0;
+				if (isStrict && firstBindingAtom.joinOrderer.hasEmptyRelation()) {
+					continue;
+				}
+				final RuleGroundingOrder groundingOrder = isStrict ? firstBindingAtom.joinOrderer.getOrder()
+						: nonGroundRule.getGroundingInfo().orderStartingFrom(firstBindingAtom.startingLiteral);
+
 				// Generate substitutions from each recent instance.
 				for (Instance instance : modifiedWorkingMemory.getRecentlyAddedInstances()) {
 					// Check instance if it matches with the atom.
@@ -1066,7 +1074,7 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 
 					final BindingResult bindingResult = getGroundInstantiations(
 							nonGroundRule,
-							nonGroundRule.getGroundingInfo().orderStartingFrom(firstBindingAtom.startingLiteral),
+							groundingOrder,
 							unifier,
 							currentAssignment);
 
@@ -1463,10 +1471,12 @@ public class NaiveGrounder extends BridgedGrounder implements ProgramAnalyzingGr
 	private static class FirstBindingAtom {
 		final CompiledRule rule;
 		final Literal startingLiteral;
+		final JoinOrderer joinOrderer;
 
-		FirstBindingAtom(CompiledRule rule, Literal startingLiteral) {
+		FirstBindingAtom(CompiledRule rule, Literal startingLiteral, WorkingMemory workingMemory) {
 			this.rule = rule;
 			this.startingLiteral = startingLiteral;
+			this.joinOrderer = new JoinOrderer(rule, startingLiteral, workingMemory);
 		}
 	}
 

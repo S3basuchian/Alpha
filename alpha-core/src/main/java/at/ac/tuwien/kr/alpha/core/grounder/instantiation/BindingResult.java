@@ -45,6 +45,9 @@ public class BindingResult {
 	}
 
 	public void add(BindingResult otherBindingResult) {
+		if (otherBindingResult.generatedSubstitutions.isEmpty()) {
+			return;
+		}
 		generatedSubstitutions.addAll(otherBindingResult.generatedSubstitutions);
 		numbersOfUnassignedPositiveBodyAtoms.addAll(otherBindingResult.numbersOfUnassignedPositiveBodyAtoms);
 	}

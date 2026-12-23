@@ -127,8 +127,8 @@ public class DefaultLazyGroundingInstantiationStrategy extends AbstractLiteralIn
 		// We're neither in bootstrap nor running in accumulator mode, normal workflow starts from here.
 		AssignmentStatus retVal;
 		// First, make sure that the Atom in question exists in the AtomStore.
-		if (atomStore.contains(atom)) {
-			int atomId = this.atomStore.get(atom);
+		Integer atomId = this.atomStore.getIfPresent(atom);
+		if (atomId != null) {
 			this.currentAssignment.growForMaxAtomId();
 			if (currentAssignment.isAssigned(atomId)) {
 				retVal = currentAssignment.getTruth(atomId).toBoolean() ? AssignmentStatus.TRUE : AssignmentStatus.FALSE;
@@ -145,11 +145,8 @@ public class DefaultLazyGroundingInstantiationStrategy extends AbstractLiteralIn
 	}
 
 	private boolean isFact(Atom atom) {
-		if (this.facts.get(atom.getPredicate()) == null) {
-			return false;
-		} else {
-			return this.facts.get(atom.getPredicate()).contains(Instance.fromAtom(atom));
-		}
+		LinkedHashSet<Instance> factInstances = this.facts.get(atom.getPredicate());
+		return factInstances != null && factInstances.contains(Instance.fromAtom(atom));
 	}
 
 	@Override

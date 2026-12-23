@@ -29,7 +29,6 @@ package at.ac.tuwien.kr.alpha.commons.programs.atoms;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.stream.Collectors;
 
 import at.ac.tuwien.kr.alpha.api.ComparisonOperator;
 import at.ac.tuwien.kr.alpha.api.grounder.Substitution;
@@ -77,8 +76,7 @@ class ComparisonAtomImpl extends AbstractAtom implements ComparisonAtom {
 
 	@Override
 	public ComparisonAtom substitute(Substitution substitution) {
-		List<Term> substitutedTerms = getTerms().stream().map(t -> t.substitute(substitution)).collect(Collectors.toList());
-		return new ComparisonAtomImpl(substitutedTerms, operator);
+		return new ComparisonAtomImpl(Arrays.asList(terms.get(0).substitute(substitution), terms.get(1).substitute(substitution)), operator);
 	}
 
 	@Override

@@ -1,5 +1,9 @@
 package at.ac.tuwien.kr.alpha.api.impl;
 
+import static at.ac.tuwien.kr.alpha.core.programs.atoms.Literals.atomOf;
+
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -16,6 +20,7 @@ import java.util.List;
 import at.ac.tuwien.kr.alpha.core.common.NoGood;
 import at.ac.tuwien.kr.alpha.core.grounder.NaiveGrounder;
 import at.ac.tuwien.kr.alpha.core.grounder.ProgramAnalyzingGrounder;
+import at.ac.tuwien.kr.alpha.api.programs.Predicate;
 import at.ac.tuwien.kr.alpha.api.programs.atoms.Atom;
 import at.ac.tuwien.kr.alpha.api.programs.literals.Literal;
 
@@ -62,8 +67,17 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 	}
 
 	private final Map<Integer, NoGood> cumulativeNoGoods = new LinkedHashMap<>();
-	/** The unit nogoods among {@link #cumulativeNoGoods}, in the same order. */
+	/**
+	 * The unit nogoods among {@link #cumulativeNoGoods}, in the same order, except for those in {@link #volatileUnits}.
+	 */
 	private final Map<Integer, NoGood> cumulativeUnits = new LinkedHashMap<>();
+	/**
+	 * The unit nogoods over {@link #volatilePredicates}. They are asserted last: a retraction cuts the level-0 trail at the
+	 * retracted fact, so everything asserted before the facts that change from shot to shot is kept.
+	 */
+	private final Map<Integer, NoGood> volatileUnits = new LinkedHashMap<>();
+	/** The predicates of which a fact has been retracted so far. */
+	private final Set<Predicate> volatilePredicates = new HashSet<>();
 	private final Map<Integer, Integer> cumulativeChoiceOn = new LinkedHashMap<>();
 	private final Map<Integer, Integer> cumulativeChoiceOff = new LinkedHashMap<>();
 	private final Map<Integer, Set<Integer>> cumulativeHeadsToBodies = new LinkedHashMap<>();
@@ -127,6 +141,7 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 		for (Integer id : retractedUnitNoGoodIds) {
 			cumulativeNoGoods.remove(id);
 			cumulativeUnits.remove(id);
+			volatileUnits.remove(id);
 		}
 		delegate.forgetNoGoods(retractedUnitNoGoodIds);
 	}
@@ -149,6 +164,7 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 		for (Integer id : ids) {
 			NoGood ng = cumulativeNoGoods.remove(id);
 			cumulativeUnits.remove(id);
+			volatileUnits.remove(id);
 			if (ng != null) {
 				removed.add(ng);
 			}
@@ -163,7 +179,33 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 	 * the state after {@link #gcRetractedState} has dropped the retracted facts' units.
 	 */
 	List<NoGood> survivingUnitNoGoods() {
-		return new java.util.ArrayList<>(cumulativeUnits.values());
+		List<NoGood> units = new java.util.ArrayList<>(cumulativeUnits.size() + volatileUnits.size());
+		units.addAll(cumulativeUnits.values());
+		units.addAll(volatileUnits.values());
+		return units;
+	}
+
+	/**
+	 * Records that facts of the given predicates have been retracted.
+	 *
+	 * @return true if some of these predicates had no retraction before, i.e., the order of the units has changed.
+	 */
+	boolean markVolatile(Set<Predicate> predicates) {
+		if (!volatilePredicates.addAll(predicates)) {
+			return false;
+		}
+		for (Iterator<Map.Entry<Integer, NoGood>> it = cumulativeUnits.entrySet().iterator(); it.hasNext();) {
+			Map.Entry<Integer, NoGood> unit = it.next();
+			if (isVolatile(unit.getValue())) {
+				volatileUnits.put(unit.getKey(), unit.getValue());
+				it.remove();
+			}
+		}
+		return true;
+	}
+
+	private boolean isVolatile(NoGood unit) {
+		return volatilePredicates.contains(delegate.getAtomStore().get(atomOf(unit.getLiteral(0))).getPredicate());
 	}
 
 	@Override
@@ -177,7 +219,8 @@ final class SessionGrounder implements ProgramAnalyzingGrounder {
 		for (Map.Entry<Integer, NoGood> fresh : freshNoGoods.entrySet()) {
 			cumulativeNoGoods.put(fresh.getKey(), fresh.getValue());
 			if (fresh.getValue().size() == 1) {
-				cumulativeUnits.put(fresh.getKey(), fresh.getValue());
+				boolean isVolatile = !volatilePredicates.isEmpty() && isVolatile(fresh.getValue());
+				(isVolatile ? volatileUnits : cumulativeUnits).put(fresh.getKey(), fresh.getValue());
 			}
 		}
 		cumulativeChoiceOn.putAll(freshChoices.getLeft());

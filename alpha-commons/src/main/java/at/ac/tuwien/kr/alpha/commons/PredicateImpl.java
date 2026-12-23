@@ -16,12 +16,16 @@ class PredicateImpl implements Predicate {
 	private final int arity;
 	private final boolean internal;
 	private final boolean solverInternal;
+	private final int hash;
 
 	PredicateImpl(String name, int arity, boolean internal, boolean solverInternal) {
 		this.name = name;
 		this.arity = arity;
 		this.internal = internal;
 		this.solverInternal = solverInternal;
+		int result = name != null ? name.hashCode() : 0;
+		result = 31 * result + arity;
+		this.hash = 31 * result + (internal ? 1 : 0);
 	}
 
 	static PredicateImpl getInstance(String symbol, int arity, boolean internal, boolean solverInternal) {
@@ -30,10 +34,7 @@ class PredicateImpl implements Predicate {
 
 	@Override
 	public int hashCode() {
-		int result = name != null ? name.hashCode() : 0;
-		result = 31 * result + arity;
-		result = 31 * result + (internal ? 1 : 0);
-		return result;
+		return hash;
 	}
 
 	@Override

@@ -205,6 +205,13 @@ public class IndexedInstanceStorage {
 		return matchingInstances == null ? Collections.emptyList() : matchingInstances;
 	}
 
+	/**
+	 * @return the number of different terms occurring at the given (indexed) position.
+	 */
+	int getNumberOfValuesAtPosition(int position) {
+		return indices.get(position).size();
+	}
+
 	private int getMostSelectiveGroundTermPosition(Atom atom) {
 		int smallestNumberOfInstances = Integer.MAX_VALUE;
 		int mostSelectiveTermPosition = -1;

@@ -358,8 +358,9 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 		// retracted, and not when learned nogoods are dropped without looking at their dependencies.
 		final boolean reuseTrail = RetractionDeps.TRACK && !RetractionDeps.UNSOUND_KEEP_ALL && !structuralNoGoodsRemoved
 				&& assignment instanceof TrailAssignment && searchState.hasBeenInitialized && !searchState.isSearchSpaceCompletelyExplored
-				&& deferredNoGoods.isEmpty() && (!dropAllLearned || retractedUnitAtoms != null);
+				&& deferredNoGoods.isEmpty() && (!dropAllLearned || retractedUnitAtoms != null) && !clearTrailAtNextReset;
 		structuralNoGoodsRemoved = false;
+		clearTrailAtNextReset = false;
 		if (reuseTrail) {
 			final int before = ((TrailAssignment) assignment).getTrailSize();
 			final int kept = ((TrailAssignment) assignment).keepLevelZeroPrefix(retractedUnitAtoms == null ? new java.util.BitSet() : retractedUnitAtoms);
@@ -409,6 +410,12 @@ public class DefaultSolver extends AbstractSolver implements StatisticsReporting
 	}
 
 	private boolean structuralNoGoodsRemoved;
+	private boolean clearTrailAtNextReset;
+
+	/** Re-assert all units at the next shot boundary, in the order given there, instead of keeping a part of the trail. */
+	public void clearTrailAtNextReset() {
+		clearTrailAtNextReset = true;
+	}
 
 	// DIAGNOSIS: per-shot counts of nogoods by origin.
 	private int statJustification;

@@ -20,6 +20,7 @@ import at.ac.tuwien.kr.alpha.api.programs.terms.VariableTerm;
  */
 public class Unifier extends BasicSubstitution {
 
+	private final TreeMap<VariableTerm, Term> substitution;
 	private final TreeMap<VariableTerm, List<VariableTerm>> rightHandVariableOccurrences;
 
 	private Unifier(TreeMap<VariableTerm, Term> substitution, TreeMap<VariableTerm, List<VariableTerm>> rightHandVariableOccurrences) {
@@ -43,10 +44,40 @@ public class Unifier extends BasicSubstitution {
 	}
 
 	public Unifier extendWith(BasicSubstitution extension) {
-		for (Map.Entry<VariableTerm, Term> extensionVariable : extension.substitution.entrySet()) {
+		for (Map.Entry<VariableTerm, Term> extensionVariable : extension.getSubstitution().entrySet()) {
 			this.put(extensionVariable.getKey(), extensionVariable.getValue());
 		}
 		return this;
+	}
+
+	@Override
+	public Term eval(VariableTerm variableTerm) {
+		return substitution.get(variableTerm);
+	}
+
+	@Override
+	public boolean isEmpty() {
+		return substitution.isEmpty();
+	}
+
+	@Override
+	public boolean isVariableSet(VariableTerm variable) {
+		return substitution.containsKey(variable);
+	}
+
+	@Override
+	public TreeMap<VariableTerm, Term> getSubstitution() {
+		return substitution;
+	}
+
+	@Override
+	public boolean equals(Object o) {
+		return this == o || o != null && getClass() == o.getClass() && substitution.equals(((Unifier) o).substitution);
+	}
+
+	@Override
+	public int hashCode() {
+		return substitution.hashCode();
 	}
 
 	/**

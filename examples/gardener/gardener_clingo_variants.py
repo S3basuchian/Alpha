@@ -26,7 +26,7 @@ import time
 import clingo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gardener_clingo import window_rules, legal_hops, read_instance  # noqa: E402
+from gardener_clingo import SHOW_PLAN, window_rules, legal_hops, read_instance  # noqa: E402
 
 
 def step_rules(h, guarded=False):
@@ -95,14 +95,14 @@ def main():
         t0 = time.time()
         ctl = clingo.Control(["1"])
         rules, nreg = region_rules(w, h, nf, gard, frogs, shots)
-        ctl.add("base", [], rules + "\n" + wall_facts)
+        ctl.add("base", [], rules + SHOW_PLAN + wall_facts)
         ctl.ground([("base", [])])
         ground_time = time.time() - t0
         print(f"  one-time MSS grounding over {nreg} region cells: {ground_time:.2f}s")
     elif mode in ("mss-step", "mss-step-act"):
         t0 = time.time()
         ctl = clingo.Control(["1"])
-        ctl.add("base", [], f"dir(1..4). step(1..{h}).\n" + wall_facts)
+        ctl.add("base", [], f"dir(1..4). step(1..{h}).\n#show move/3.\n" + wall_facts)
         ctl.add("shot", ["k"], step_rules(h, guarded=(mode == "mss-step-act")))
         ctl.ground([("base", [])])
         ground_time = time.time() - t0
@@ -115,7 +115,7 @@ def main():
             ctl = clingo.Control(["1"])
             anchors = [f"gardRoot({gard[0]},{gard[1]})."]
             anchors += [f"frogRoot({i+1},{c},{r})." for i, (c, r) in enumerate(frogs)]
-            ctl.add("base", [], window_rules(w, h, nf, anchors_external=False) + "\n" + wall_facts + "\n".join(anchors))
+            ctl.add("base", [], window_rules(w, h, nf, anchors_external=False) + SHOW_PLAN + wall_facts + "\n".join(anchors))
             ctl.ground([("base", [])])
         elif mode in ("mss-step", "mss-step-act"):
             anchors = [f"gardRoot({gard[0]},{gard[1]},{shot})."]
@@ -140,7 +140,7 @@ def main():
         plan = {}
         with ctl.solve(yield_=True) as handle:
             for model in handle:
-                for sym in model.symbols(atoms=True):
+                for sym in model.symbols(shown=True):
                     if sym.name == "move" and (not mode.startswith("mss-step") or sym.arguments[2].number == shot):
                         plan[sym.arguments[0].number] = sym.arguments[1].number
                 break

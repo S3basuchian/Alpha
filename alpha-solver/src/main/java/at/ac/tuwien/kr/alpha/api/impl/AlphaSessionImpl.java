@@ -75,6 +75,12 @@ public final class AlphaSessionImpl implements AlphaSession {
 	// solver retracts in place (clears the trail, drops learned nogoods, re-asserts surviving units).
 	private final Set<Atom> pendingRetractions = new java.util.LinkedHashSet<>();
 
+	/**
+	 * Ground facts retracted in earlier shots but still contained in {@link #programBuilder}, see {@link #currentProgram()}.
+	 * All of them were retracted after everything in the builder was added.
+	 */
+	private final Set<Atom> retractionsNotInBuilder = new HashSet<>();
+
 	// Set by applyPendingRetractions when a real retraction happened this shot, so the live-solver path
 	// runs an in-place retraction (retractInPlace) instead of the monotone reset (resetForNewShot).
 	private boolean retractionThisShot;
@@ -343,6 +349,10 @@ public final class AlphaSessionImpl implements AlphaSession {
 				throw new IllegalArgumentException("rejected, the session is unchanged: " + e.getMessage(), e);
 			}
 		}
+		if (!retractionsNotInBuilder.isEmpty()
+				&& program.getFacts().stream().flatMap(f -> expandIntervals(f).stream()).anyMatch(retractionsNotInBuilder::contains)) {
+			currentProgram(); // Removes the old occurrence of the re-added fact before the new one is added.
+		}
 		programBuilder.accumulate(program);
 		// If any of the added facts are currently scheduled for retraction, drop them from the
 		// retraction set — the add wins (and the user just re-asserted them).
@@ -476,8 +486,12 @@ public final class AlphaSessionImpl implements AlphaSession {
 				ASPCore2Program fragment = pendingRuleFragments.get(i);
 				ASPCore2ProgramBuilder filtered = Programs.builder();
 				for (Atom f : fragment.getFacts()) {
-					if (!retracted.contains(f)) {
+					List<Atom> ground = expandIntervals(f);
+					if (ground.stream().noneMatch(retracted::contains)) {
 						filtered.addFact(f);
+					} else {
+						// Of an interval fact, the other ground facts stay.
+						ground.stream().filter(g -> !retracted.contains(g)).forEach(filtered::addFact);
 					}
 				}
 				filtered.addRules(fragment.getRules());
@@ -490,7 +504,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 
 	@Override
 	public ASPCore2Program getProgram() {
-		return Programs.builder().accumulate(programBuilder.build()).build();
+		return Programs.builder().accumulate(currentProgram()).build();
 	}
 
 	@Override
@@ -632,6 +646,41 @@ public final class AlphaSessionImpl implements AlphaSession {
 	private long streamGeneration;
 
 	/**
+	 * The accumulated program without the facts retracted in earlier shots. Filtering walks over all facts, so it is done
+	 * only when the program is read, not at every retraction.
+	 */
+	private ASPCore2Program currentProgram() {
+		if (retractionsNotInBuilder.isEmpty()) {
+			return programBuilder.build();
+		}
+		ASPCore2Program current = programBuilder.build();
+		ASPCore2ProgramBuilder rebuilt = Programs.builder();
+		for (Atom fact : current.getFacts()) {
+			List<Atom> ground = expandIntervals(fact);
+			if (ground.size() == 1 && ground.get(0) == fact) {
+				if (!retractionsNotInBuilder.contains(fact)) {
+					rebuilt.addFact(fact);
+				}
+			} else if (ground.stream().anyMatch(retractionsNotInBuilder::contains)) {
+				// Split an interval fact that is partly retracted into its surviving ground facts.
+				for (Atom g : ground) {
+					if (!retractionsNotInBuilder.contains(g)) {
+						rebuilt.addFact(g);
+					}
+				}
+			} else {
+				rebuilt.addFact(fact);
+			}
+		}
+		rebuilt.addRules(current.getRules());
+		rebuilt.addInlineDirectives(current.getInlineDirectives());
+		rebuilt.addTestCases(current.getTestCases());
+		this.programBuilder = rebuilt;
+		this.retractionsNotInBuilder.clear();
+		return programBuilder.build();
+	}
+
+	/**
 	 * Apply pending fact retractions.
 	 *
 	 * <ul>
@@ -644,34 +693,11 @@ public final class AlphaSessionImpl implements AlphaSession {
 	 *       first solve will build the (already-filtered) program from scratch.</li>
 	 * </ul>
 	 *
-	 * In both cases, {@code programBuilder} is rebuilt so that {@link #getProgram()} and subsequent
-	 * full rebuilds see the post-retraction program.
+	 * In both cases, {@link #getProgram()} and subsequent full rebuilds see the post-retraction program
+	 * (see {@link #currentProgram()}).
 	 */
 	private void applyPendingRetractions() {
-		// Always update programBuilder so getProgram() and any future full rebuild see the right state.
-		ASPCore2Program current = programBuilder.build();
-		ASPCore2ProgramBuilder rebuilt = Programs.builder();
-		for (Atom fact : current.getFacts()) {
-			List<Atom> ground = expandIntervals(fact);
-			if (ground.size() == 1 && ground.get(0) == fact) {
-				if (!pendingRetractions.contains(fact)) {
-					rebuilt.addFact(fact);
-				}
-			} else if (ground.stream().anyMatch(pendingRetractions::contains)) {
-				// Split an interval fact that is partly retracted into its surviving ground facts.
-				for (Atom g : ground) {
-					if (!pendingRetractions.contains(g)) {
-						rebuilt.addFact(g);
-					}
-				}
-			} else {
-				rebuilt.addFact(fact);
-			}
-		}
-		rebuilt.addRules(current.getRules());
-		rebuilt.addInlineDirectives(current.getInlineDirectives());
-		rebuilt.addTestCases(current.getTestCases());
-		this.programBuilder = rebuilt;
+		retractionsNotInBuilder.addAll(pendingRetractions);
 
 		if (atomStore == null || grounder == null) {
 			// No persistent state — next solve will full-build from the freshly-filtered programBuilder.
@@ -691,6 +717,9 @@ public final class AlphaSessionImpl implements AlphaSession {
 		// (same solver object). Dead structural nogoods stay inert; re-adding a fact re-activates them.
 		for (Atom fact : pendingRetractions) {
 			retractedFactPredicates.add(fact.getPredicate());
+		}
+		if (sessionGrounder.markVolatile(retractedFactPredicates)) {
+			((DefaultSolver) liveSolver).clearTrailAtNextReset();
 		}
 		Set<Integer> droppedFactUnitNoGoodIds = grounder.retractFacts(pendingRetractions);
 		this.pendingRetractions.clear();
@@ -840,6 +869,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 		this.pendingFacts.clear();
 		this.pendingRuleFragments.clear();
 		this.pendingRetractions.clear();
+		this.retractionsNotInBuilder.clear();
 		this.lastFilter = null;
 		this.appliedSources.clear();
 		this.pendingRuleRetractions.clear();
@@ -850,7 +880,7 @@ public final class AlphaSessionImpl implements AlphaSession {
 	}
 
 	private void rebuildPersistentState(Predicate<at.ac.tuwien.kr.alpha.api.programs.Predicate> filter) {
-		ASPCore2Program program = programBuilder.build();
+		ASPCore2Program program = currentProgram();
 		NormalProgram normalized = alpha.normalizeProgram(program);
 		// IMPORTANT: stratified evaluation prunes rules whose heads it pre-derives into facts. That
 		// breaks incremental state retention because newly-added facts can no longer trigger those

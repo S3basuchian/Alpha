@@ -80,6 +80,11 @@ public class AtomStoreImpl implements AtomStore {
 	}
 
 	@Override
+	public Integer getIfPresent(Atom groundAtom) {
+		return predicateInstancesToAtomIds.get(groundAtom);
+	}
+
+	@Override
 	public void removeAtom(int atomId) {
 		if (atomId <= 0 || atomId >= atomIdsToInternalBasicAtoms.size()) {
 			return;

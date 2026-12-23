@@ -84,6 +84,12 @@ public interface AtomStore {
 	boolean contains(Atom groundAtom);
 
 	/**
+	 * @param groundAtom the ground atom to look up.
+	 * @return the ID of the ground atom, or null if it is not known to the AtomStore.
+	 */
+	Integer getIfPresent(Atom groundAtom);
+
+	/**
 	 * Remove the given atom id from the store: its slot becomes null and {@link #contains} returns
 	 * false for the previously-stored atom. The id is not re-used (allocations remain monotone), but
 	 * the atom→id reverse map entry is cleared so a subsequent {@link #putIfAbsent} for the same
